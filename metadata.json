@@ -1,0 +1,6 @@
+{
+  "name": "Konsolidasi LPJ & BPP",
+  "description": "Aplikasi unggah dokumen kelengkapan LPJ Bendahara Pengeluaran dan 10 BPP dengan konsolidasi laporan bulanan otomatis ke format PDF dan Excel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
