@@ -2,6 +2,15 @@ import { Download, ExternalLink, FileSpreadsheet, FileText, X } from 'lucide-rea
 import { useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import type { UploadedDocument } from '../types/lpj';
+import { extractPdfPagesFromBuffer } from '../utils/clientDocumentParser';
+import {
+  fetchDriveFileContentClient,
+  fetchDrivePdfPagesClient,
+} from '../utils/googleDriveClient';
+import {
+  downloadDocumentArtifact,
+  getLocalFileBlob,
+} from '../utils/localFileStore';
 import { DOC_TYPE_DEFINITIONS, formatFileSize } from '../utils/lpjLogic';
 
 interface DocumentPreviewModalProps {
@@ -28,6 +37,7 @@ export function DocumentPreviewModal({
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [pdfPages, setPdfPages] = useState<string[]>([]);
   const [loadingPdf, setLoadingPdf] = useState(false);
+  const [localImageUrl, setLocalImageUrl] = useState<string | null>(null);
   const [driveImageUrl, setDriveImageUrl] = useState<string | null>(null);
 
   const lowerName = doc?.fileName.toLowerCase() ?? '';
@@ -63,31 +73,21 @@ export function DocumentPreviewModal({
       setLoadingPdf(true);
       try {
         if (doc?.storedName) {
-          const res = await fetch(
-            `/api/files/${encodeURIComponent(doc.storedName)}/preview`,
-          );
-          if (res.ok) {
-            const data = (await res.json()) as { pages?: string[] };
-            if (!cancelled) {
-              setPdfPages(Array.isArray(data.pages) ? data.pages : []);
-            }
+          const blob = await getLocalFileBlob(doc.storedName);
+          if (blob) {
+            const buf = await blob.arrayBuffer();
+            const pages = await extractPdfPagesFromBuffer(buf);
+            if (!cancelled) setPdfPages(pages);
             return;
           }
         }
         if (doc?.driveFileId && driveAccessToken) {
-          const res = await fetch(
-            `/api/drive/file-content/${encodeURIComponent(doc.driveFileId)}`,
-            {
-              headers: { Authorization: `Bearer ${driveAccessToken}` },
-            },
+          const pages = await fetchDrivePdfPagesClient(
+            driveAccessToken,
+            doc.driveFileId,
           );
-          if (res.ok) {
-            const data = (await res.json()) as { pages?: string[] };
-            if (!cancelled) {
-              setPdfPages(Array.isArray(data.pages) ? data.pages : []);
-            }
-            return;
-          }
+          if (!cancelled) setPdfPages(pages);
+          return;
         }
         if (!cancelled) setPdfPages([]);
       } catch {
@@ -117,24 +117,17 @@ export function DocumentPreviewModal({
       try {
         let buf: ArrayBuffer | null = null;
         if (doc?.storedName) {
-          const res = await fetch(
-            `/api/files/${encodeURIComponent(doc.storedName)}`,
-          );
-          if (!res.ok) {
-            throw new Error(`Gagal memuat pratinjau (${res.status})`);
+          const blob = await getLocalFileBlob(doc.storedName);
+          if (blob) {
+            buf = await blob.arrayBuffer();
           }
-          buf = await res.arrayBuffer();
-        } else if (doc?.driveFileId && driveAccessToken) {
-          const res = await fetch(
-            `/api/drive/file-content/${encodeURIComponent(doc.driveFileId)}?raw=1`,
-            {
-              headers: { Authorization: `Bearer ${driveAccessToken}` },
-            },
+        }
+        if (!buf && doc?.driveFileId && driveAccessToken) {
+          const content = await fetchDriveFileContentClient(
+            driveAccessToken,
+            doc.driveFileId,
           );
-          if (!res.ok) {
-            throw new Error(`Gagal memuat spreadsheet dari Google Drive (${res.status})`);
-          }
-          buf = await res.arrayBuffer();
+          buf = content.buffer;
         }
 
         if (!buf) {
@@ -182,18 +175,42 @@ export function DocumentPreviewModal({
     let createdUrl: string | null = null;
     let cancelled = false;
 
+    async function loadLocalImage() {
+      if (!doc || !isImage || !doc.storedName) {
+        setLocalImageUrl(null);
+        return;
+      }
+      const blob = await getLocalFileBlob(doc.storedName);
+      if (!blob) {
+        if (!cancelled) setLocalImageUrl(null);
+        return;
+      }
+      createdUrl = URL.createObjectURL(blob);
+      if (!cancelled) setLocalImageUrl(createdUrl);
+    }
+
+    void loadLocalImage();
+    return () => {
+      cancelled = true;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [doc, isImage]);
+
+  useEffect(() => {
+    let createdUrl: string | null = null;
+    let cancelled = false;
+
     async function loadDriveImage() {
       if (!doc || !isImage || doc.storedName || !doc.driveFileId || !driveAccessToken) {
         setDriveImageUrl(null);
         return;
       }
       try {
-        const res = await fetch(
-          `/api/drive/file-content/${encodeURIComponent(doc.driveFileId)}?raw=1`,
-          { headers: { Authorization: `Bearer ${driveAccessToken}` } },
+        const content = await fetchDriveFileContentClient(
+          driveAccessToken,
+          doc.driveFileId,
         );
-        if (!res.ok) return;
-        const blob = await res.blob();
+        const blob = new Blob([content.buffer], { type: content.mimeType });
         createdUrl = URL.createObjectURL(blob);
         if (!cancelled) setDriveImageUrl(createdUrl);
       } catch {
@@ -211,15 +228,19 @@ export function DocumentPreviewModal({
   if (!doc) return null;
 
   const def = DOC_TYPE_DEFINITIONS.find((d) => d.key === doc.docType);
-  const inlineUrl = doc.storedName
-    ? `/api/files/${encodeURIComponent(doc.storedName)}`
-    : driveImageUrl;
-  const downloadUrl = doc.storedName
-    ? `/api/files/${encodeURIComponent(doc.storedName)}?download=1`
-    : doc.driveFileId
-      ? `https://drive.google.com/uc?export=download&id=${encodeURIComponent(doc.driveFileId)}`
-      : doc.externalUrl ?? null;
+  const inlineUrl = localImageUrl ?? driveImageUrl;
+  const canDownload = Boolean(doc.storedName || doc.driveFileId || doc.externalUrl);
   const activeSheet = sheets[activeSheetIdx] ?? null;
+
+  async function handleDownloadClick() {
+    if (!doc) return;
+    await downloadDocumentArtifact({
+      storedName: doc.storedName,
+      fileName: doc.fileName,
+      driveFileId: doc.driveFileId,
+      externalUrl: doc.externalUrl,
+    });
+  }
 
   return (
     <div
@@ -267,17 +288,15 @@ export function DocumentPreviewModal({
                 <span>Buka Link Drive</span>
               </a>
             )}
-            {downloadUrl && (
-              <a
-                href={downloadUrl}
-                download={doc.storedName ? doc.fileName : undefined}
-                target={doc.storedName ? undefined : '_blank'}
-                rel={doc.storedName ? undefined : 'noopener noreferrer'}
+            {canDownload && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadClick()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Unduh Dokumen</span>
-              </a>
+              </button>
             )}
             <button
               type="button"
@@ -345,15 +364,15 @@ export function DocumentPreviewModal({
                         <span>Buka di Google Drive</span>
                       </a>
                     )}
-                    {downloadUrl && (
-                      <a
-                        href={downloadUrl}
-                        download={doc.storedName ? doc.fileName : undefined}
+                    {canDownload && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadClick()}
                         className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
                       >
                         <Download className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Unduh {doc.fileName}</span>
-                      </a>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -473,15 +492,15 @@ export function DocumentPreviewModal({
                     <span>Buka Tautan Dokumen</span>
                   </a>
                 )}
-                {downloadUrl && (
-                  <a
-                    href={downloadUrl}
-                    download={doc.storedName ? doc.fileName : undefined}
+                {canDownload && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadClick()}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Unduh {doc.fileName}</span>
-                  </a>
+                  </button>
                 )}
               </div>
             </div>

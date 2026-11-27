@@ -1,4 +1,12 @@
-import { CheckCircle2, CloudDownload, CloudUpload, ExternalLink, RotateCcw, Save } from 'lucide-react';
+import {
+  CheckCircle2,
+  CloudDownload,
+  CloudUpload,
+  ExternalLink,
+  FileSpreadsheet,
+  RotateCcw,
+  Save,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { DEFAULT_DRIVE_FOLDER_ID } from '../data/seedData';
 import type { DriveDatabaseMeta, MonthlyPeriod, SatkerConfig, TreasuryUnit } from '../types/lpj';
@@ -17,6 +25,7 @@ interface SatkerSettingsViewProps {
   onResetDemoData: () => Promise<void>;
   onLoadFromDrive: () => Promise<void>;
   onSaveToDrive: () => void;
+  onSyncToGoogleSheets: () => void;
   onGoogleSignIn: () => void;
 }
 
@@ -30,6 +39,7 @@ export function SatkerSettingsView({
   onResetDemoData,
   onLoadFromDrive,
   onSaveToDrive,
+  onSyncToGoogleSheets,
   onGoogleSignIn,
 }: SatkerSettingsViewProps) {
   const [form, setForm] = useState<SatkerConfig>({ ...satker });
@@ -254,15 +264,15 @@ export function SatkerSettingsView({
         </div>
       </form>
 
-      {/* Google Drive Folder Database Sync */}
+      {/* Google Drive, Google Sheets & LocalStorage Sync */}
       <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <h3 className="font-display text-sm font-semibold text-slate-900">
-              Database &amp; Penyimpanan Link Google Drive
+              Penyimpanan Lokal, Google Drive &amp; Google Sheets
             </h3>
             <p className="text-xs text-slate-600">
-              Berkas database (<span className="font-mono">{driveDatabase?.databaseFileName ?? 'lpj-database.json'}</span>) dan dokumen tautan terhubung dengan folder:
+              Data tersimpan otomatis di browser (<span className="font-mono">localStorage</span> &amp; IndexedDB) sehingga berjalan penuh tanpa server backend, dan dapat disinkronkan ke <span className="font-mono">{driveDatabase?.databaseFileName ?? 'lpj-database.json'}</span> maupun Google Sheets di folder Drive:
             </p>
             <a
               href={buildGoogleDriveFolderUrl(satker.driveFolderId || DEFAULT_DRIVE_FOLDER_ID)}
@@ -273,6 +283,19 @@ export function SatkerSettingsView({
               <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{buildGoogleDriveFolderUrl(satker.driveFolderId || DEFAULT_DRIVE_FOLDER_ID)}</span>
             </a>
+            {driveDatabase?.spreadsheetUrl && (
+              <div>
+                <a
+                  href={driveDatabase.spreadsheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-700 hover:underline break-all"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Google Sheets: {driveDatabase.spreadsheetName ?? 'LPJ_Database_Konsolidasi'}</span>
+                </a>
+              </div>
+            )}
             {driveDatabase?.lastSyncedAt && (
               <p className="text-[11px] text-slate-500">
                 Terakhir disinkronkan: {new Date(driveDatabase.lastSyncedAt).toLocaleString('id-ID')}
@@ -298,7 +321,16 @@ export function SatkerSettingsView({
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 whitespace-nowrap"
                 >
                   <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Simpan Database ke Drive</span>
+                  <span>Simpan ke Drive</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={onSyncToGoogleSheets}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md disabled:opacity-50 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sinkronkan Google Sheets</span>
                 </button>
               </>
             ) : (
@@ -308,7 +340,7 @@ export function SatkerSettingsView({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
               >
                 <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Hubungkan Google Drive</span>
+                <span>Hubungkan Google Drive &amp; Sheets</span>
               </button>
             )}
           </div>

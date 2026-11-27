@@ -4,6 +4,7 @@ import {
   CloudDownload,
   CloudUpload,
   ExternalLink,
+  FileSpreadsheet,
   FolderOpen,
   LogOut,
   X,
@@ -39,7 +40,35 @@ import {
   initAuth,
   logoutGoogle,
 } from './utils/googleAuth';
-import { buildGoogleDriveFolderUrl } from './utils/lpjLogic';
+import {
+  DriveUnauthorizedError,
+  saveDatabaseToDrive,
+  syncDatabaseFromDrive,
+  syncDatabaseToGoogleSheet,
+  trashDriveFileClient,
+  uploadFileToDriveClient,
+} from './utils/googleDriveClient';
+import {
+  clearAllLocalFiles,
+  deleteLocalFileBlob,
+  saveLocalFileFromBase64,
+} from './utils/localFileStore';
+import {
+  createPeriodInStore,
+  deleteDocumentInStore,
+  loadLocalStore,
+  makeStoredName,
+  resetAllDataInStore,
+  saveLocalStore,
+  updateSatkerInStore,
+  updateUnitInStore,
+  upsertDocumentInStore,
+} from './utils/localStore';
+import {
+  buildGoogleDriveFileViewUrl,
+  buildGoogleDriveFolderUrl,
+  extractGoogleDriveFileId,
+} from './utils/lpjLogic';
 
 interface PendingConfirmState {
   request: DriveConfirmRequest;
@@ -83,11 +112,7 @@ export default function App() {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch('/api/state');
-      if (!res.ok) {
-        throw new Error(`Gagal memuat data (${res.status})`);
-      }
-      const data = (await res.json()) as AppStoreState;
+      const data = loadLocalStore();
       setStore(data);
       setSelectedPeriodId((prev) =>
         prev && data.periods.some((p) => p.id === prev)
@@ -96,7 +121,9 @@ export default function App() {
       );
     } catch (err) {
       setLoadError(
-        err instanceof Error ? err.message : 'Terjadi kesalahan saat memuat data.',
+        err instanceof Error
+          ? err.message
+          : 'Terjadi kesalahan saat memuat data lokal.',
       );
     } finally {
       setLoading(false);
@@ -157,36 +184,22 @@ export default function App() {
       token: string,
       folderIdOverride?: string,
     ): Promise<AppStoreState> => {
-      const folderId =
-        folderIdOverride ||
-        nextState.satker.driveFolderId ||
-        nextState.driveDatabase?.folderId ||
-        DEFAULT_DRIVE_FOLDER_ID;
-      const res = await fetch('/api/drive/save-database', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          folderId,
-          state: nextState,
-        }),
-      });
-      if (res.status === 401) {
-        clearCachedAccessToken();
-        setDriveToken(null);
-        throw new Error('Sesi Google Drive berakhir. Silakan masuk kembali dengan Google.');
+      try {
+        const savedState = await saveDatabaseToDrive(
+          token,
+          nextState,
+          folderIdOverride,
+        );
+        const persistedLocal = saveLocalStore(savedState);
+        setStore(persistedLocal);
+        return persistedLocal;
+      } catch (err) {
+        if (err instanceof DriveUnauthorizedError) {
+          clearCachedAccessToken();
+          setDriveToken(null);
+        }
+        throw err;
       }
-      const data = (await res.json()) as {
-        state?: AppStoreState;
-        error?: string;
-      };
-      if (!res.ok || !data.state) {
-        throw new Error(data.error || 'Gagal menyimpan database ke Google Drive.');
-      }
-      setStore(data.state);
-      return data.state;
     },
     [],
   );
@@ -203,40 +216,18 @@ export default function App() {
       setDriveError(null);
       setDriveNotice(null);
       try {
-        const res = await fetch('/api/drive/sync', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ folderId: targetFolder }),
-        });
-        if (res.status === 401) {
-          clearCachedAccessToken();
-          setDriveToken(null);
-          throw new Error('Sesi Google Drive berakhir. Silakan masuk kembali dengan Google.');
-        }
-        const data = (await res.json()) as {
-          existsInDrive?: boolean;
-          folderId?: string;
-          folderName?: string;
-          databaseFileName?: string;
-          state?: AppStoreState | null;
-          error?: string;
-        };
-        if (!res.ok) {
-          throw new Error(data.error || 'Gagal membaca database dari Google Drive.');
-        }
+        const data = await syncDatabaseFromDrive(token, targetFolder);
 
         if (data.existsInDrive && data.state) {
-          setStore(data.state);
+          const persisted = saveLocalStore(data.state);
+          setStore(persisted);
           setSelectedPeriodId((prev) =>
-            prev && data.state!.periods.some((p) => p.id === prev)
+            prev && persisted.periods.some((p) => p.id === prev)
               ? prev
-              : data.state!.periods[0]?.id ?? '',
+              : persisted.periods[0]?.id ?? '',
           );
           setDriveNotice(
-            `Database "${data.databaseFileName}" berhasil dimuat dari folder Drive "${data.folderName}".`,
+            `Database "${data.databaseFileName}" berhasil dimuat dari folder Drive "${data.folderName}" dan disimpan secara lokal.`,
           );
         } else if (store) {
           const confirmed = await askUserConfirmation({
@@ -245,7 +236,7 @@ export default function App() {
               'Berkas database belum ditemukan pada folder Google Drive yang dipilih. Apakah Anda ingin membuat dan menyimpan database LPJ ke folder tersebut sekarang?',
             details: [
               `Folder: ${data.folderName ?? targetFolder}`,
-              `Berkas: ${data.databaseFileName ?? 'lpj-database.json'}`,
+              `Berkas: ${data.databaseFileName}`,
             ],
             confirmLabel: 'Buat Database di Drive',
           });
@@ -257,6 +248,10 @@ export default function App() {
           }
         }
       } catch (err) {
+        if (err instanceof DriveUnauthorizedError) {
+          clearCachedAccessToken();
+          setDriveToken(null);
+        }
         setDriveError(
           err instanceof Error
             ? err.message
@@ -295,7 +290,7 @@ export default function App() {
     await logoutGoogle();
     setDriveToken(null);
     setDriveUserEmail(null);
-    setDriveNotice('Koneksi Google Drive telah diputus.');
+    setDriveNotice('Koneksi Google Drive telah diputus. Data lokal tetap tersimpan di browser.');
   }
 
   async function handleExplicitSaveToDrive() {
@@ -325,6 +320,60 @@ export default function App() {
     }
   }
 
+  async function handleSyncToGoogleSheets() {
+    if (!driveToken || !store) return;
+    const confirmed = await askUserConfirmation({
+      title: 'Sinkronkan Database ke Google Sheets',
+      description:
+        'Tindakan ini akan membuat atau memperbarui spreadsheet Google Sheets ("LPJ_Database_Konsolidasi") berisi ringkasan konsolidasi dan tautan dokumen di folder Google Drive Anda.',
+      details: [
+        `Folder ID: ${activeFolderId}`,
+        `Jumlah Periode: ${store.periods.length} bulan`,
+      ],
+      confirmLabel: 'Sinkronkan ke Sheets',
+    });
+    if (!confirmed) return;
+    setSyncBusy(true);
+    setDriveError(null);
+    try {
+      const sheetMeta = await syncDatabaseToGoogleSheet(
+        driveToken,
+        store,
+        activeFolderId,
+      );
+      const nextState = saveLocalStore({
+        ...store,
+        driveDatabase: {
+          folderId: activeFolderId,
+          databaseFileName:
+            store.driveDatabase?.databaseFileName ?? 'lpj-database.json',
+          databaseFileId: store.driveDatabase?.databaseFileId,
+          lastSyncedAt: store.driveDatabase?.lastSyncedAt,
+          spreadsheetId: sheetMeta.spreadsheetId,
+          spreadsheetName: sheetMeta.spreadsheetName,
+          spreadsheetUrl: sheetMeta.webViewLink,
+          lastSheetSyncedAt: sheetMeta.lastSheetSyncedAt,
+        },
+      });
+      setStore(nextState);
+      setDriveNotice(
+        `Google Sheets "${sheetMeta.spreadsheetName}" berhasil diperbarui di folder Drive.`,
+      );
+    } catch (err) {
+      if (err instanceof DriveUnauthorizedError) {
+        clearCachedAccessToken();
+        setDriveToken(null);
+      }
+      setDriveError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyinkronkan ke Google Sheets.',
+      );
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
   const activePeriod = useMemo(() => {
     if (!store || store.periods.length === 0) return null;
     return (
@@ -339,6 +388,7 @@ export default function App() {
   }
 
   async function handleCreatePeriod(bulan: number, tahun: number) {
+    if (!store) return;
     if (driveToken) {
       const confirmed = await askUserConfirmation({
         title: 'Tambah Periode & Perbarui Database Drive',
@@ -350,21 +400,13 @@ export default function App() {
       if (!confirmed) throw new Error('Pembuatan periode dibatalkan.');
     }
 
-    const res = await fetch('/api/periods', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bulan, tahun }),
-    });
-    const data = (await res.json()) as AppStoreState & { error?: string };
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal membuat periode baru.');
-    }
-    setStore(data);
+    const nextState = saveLocalStore(createPeriodInStore(store, bulan, tahun));
+    setStore(nextState);
     const createdId = `${tahun}-${String(bulan).padStart(2, '0')}`;
     setSelectedPeriodId(createdId);
 
     if (driveToken) {
-      await persistStateToDrive(data, driveToken, activeFolderId);
+      await persistStateToDrive(nextState, driveToken, activeFolderId);
       setDriveNotice('Periode baru berhasil disimpan ke database Google Drive.');
     }
   }
@@ -383,17 +425,20 @@ export default function App() {
     financial: UnitFinancialData;
     catatan: string;
   }) {
-    if (!activePeriod) return;
+    if (!activePeriod || !store) return;
 
-    let finalExternalUrl = params.externalUrl;
-    let finalDriveFileId = params.driveFileId;
-    let finalFileName = params.fileName;
+    let finalExternalUrl = params.externalUrl?.trim() || undefined;
+    let finalDriveFileId =
+      params.driveFileId?.trim() ||
+      (finalExternalUrl ? extractGoogleDriveFileId(finalExternalUrl) ?? undefined : undefined);
+    let finalFileName = params.fileName.trim();
     let finalFileSize = params.fileSize;
-    let finalMimeType = params.mimeType;
+    let finalMimeType = params.mimeType || 'application/octet-stream';
     let finalSourceType: DocumentSourceType = params.sourceType ?? 'local';
     let finalFinancial = params.financial;
+    let storedName = '';
 
-    // When connected to Google Drive and uploading a local binary file, confirm and push to Drive folder first
+    // When connected to Google Drive and uploading a local binary file, confirm and push to Drive folder directly
     if (driveToken && params.fileBase64 && !finalExternalUrl) {
       const unitObj = activePeriod.units.find((u) => u.id === params.unitId);
       const confirmed = await askUserConfirmation({
@@ -411,13 +456,8 @@ export default function App() {
         throw new Error('Unggahan ke Google Drive dibatalkan.');
       }
 
-      const driveUploadRes = await fetch('/api/drive/upload-file', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${driveToken}`,
-        },
-        body: JSON.stringify({
+      try {
+        const uploadedMeta = await uploadFileToDriveClient(driveToken, {
           folderId: activeFolderId,
           fileName: params.fileName,
           mimeType: params.mimeType,
@@ -425,37 +465,26 @@ export default function App() {
           unitKode: unitObj?.kode ?? params.unitId,
           periodId: activePeriod.id,
           docType: params.docType,
-        }),
-      });
-      if (driveUploadRes.status === 401) {
-        clearCachedAccessToken();
-        setDriveToken(null);
-        throw new Error('Sesi Google Drive berakhir. Silakan masuk kembali dengan Google.');
-      }
-      const uploadedMeta = (await driveUploadRes.json()) as {
-        fileId?: string;
-        fileName?: string;
-        mimeType?: string;
-        fileSize?: number;
-        webViewLink?: string;
-        parseReport?: { matchedFields: Partial<UnitFinancialData> };
-        error?: string;
-      };
-      if (!driveUploadRes.ok || !uploadedMeta.fileId || !uploadedMeta.webViewLink) {
-        throw new Error(uploadedMeta.error || 'Gagal mengunggah berkas ke Google Drive.');
-      }
+        });
 
-      finalDriveFileId = uploadedMeta.fileId;
-      finalExternalUrl = uploadedMeta.webViewLink;
-      finalFileName = uploadedMeta.fileName || params.fileName;
-      finalFileSize = uploadedMeta.fileSize ?? params.fileSize;
-      finalMimeType = uploadedMeta.mimeType || params.mimeType;
-      finalSourceType = 'drive_upload';
-      if (uploadedMeta.parseReport?.matchedFields) {
-        finalFinancial = {
-          ...uploadedMeta.parseReport.matchedFields,
-          ...params.financial,
-        };
+        finalDriveFileId = uploadedMeta.fileId;
+        finalExternalUrl = uploadedMeta.webViewLink;
+        finalFileName = uploadedMeta.fileName || params.fileName;
+        finalFileSize = uploadedMeta.fileSize ?? params.fileSize;
+        finalMimeType = uploadedMeta.mimeType || params.mimeType;
+        finalSourceType = 'drive_upload';
+        if (uploadedMeta.parseReport?.matchedFields) {
+          finalFinancial = {
+            ...uploadedMeta.parseReport.matchedFields,
+            ...params.financial,
+          };
+        }
+      } catch (err) {
+        if (err instanceof DriveUnauthorizedError) {
+          clearCachedAccessToken();
+          setDriveToken(null);
+        }
+        throw err;
       }
     } else if (driveToken && finalExternalUrl) {
       const unitObj = activePeriod.units.find((u) => u.id === params.unitId);
@@ -475,64 +504,52 @@ export default function App() {
       }
     }
 
-    const url = `/api/periods/${encodeURIComponent(activePeriod.id)}/units/${encodeURIComponent(params.unitId)}/documents`;
-    const payload = JSON.stringify({
+    if (finalDriveFileId && !finalExternalUrl) {
+      finalExternalUrl = buildGoogleDriveFileViewUrl(finalDriveFileId);
+    }
+
+    // Store local file bytes in browser IndexedDB for offline preview/download when not solely a link
+    if (params.fileBase64 && finalSourceType === 'local') {
+      storedName = makeStoredName(finalFileName);
+      await saveLocalFileFromBase64({
+        storedName,
+        fileBase64: params.fileBase64,
+        fileName: finalFileName,
+        mimeType: finalMimeType,
+      });
+    }
+
+    const newDoc: UploadedDocument = {
+      id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       docType: params.docType,
       fileName: finalFileName,
-      mimeType: finalMimeType,
+      storedName,
       fileSize: finalFileSize,
-      fileBase64: params.fileBase64,
+      mimeType: finalMimeType,
+      uploadedAt: new Date().toISOString(),
+      keterangan: params.keterangan.trim() || undefined,
       externalUrl: finalExternalUrl,
       driveFileId: finalDriveFileId,
       sourceType: finalSourceType,
-      keterangan: params.keterangan,
-      catatan: params.catatan,
+    };
+
+    const { nextState: mutated, replacedStoredName } = upsertDocumentInStore(store, {
+      periodId: activePeriod.id,
+      unitId: params.unitId,
+      doc: newDoc,
       financial: finalFinancial,
+      catatan: params.catatan,
     });
 
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: payload,
-      });
-    } catch {
-      await new Promise((r) => setTimeout(r, 500));
-      try {
-        res = await fetch(url, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: payload,
-        });
-      } catch {
-        throw new Error(
-          'Koneksi ke server gagal saat menyimpan dokumen. Muat ulang halaman bila sesi pratinjau berakhir, lalu coba kembali.',
-        );
-      }
+    if (replacedStoredName) {
+      await deleteLocalFileBlob(replacedStoredName);
     }
 
-    if (res.redirected || res.type === 'opaqueredirect') {
-      throw new Error(
-        'Sesi pratinjau perlu disegarkan. Muat ulang halaman lalu coba kembali.',
-      );
-    }
-
-    let data: (AppStoreState & { error?: string }) | null = null;
-    try {
-      data = (await res.json()) as AppStoreState & { error?: string };
-    } catch {
-      data = null;
-    }
-    if (!res.ok || !data) {
-      throw new Error(data?.error || `Gagal menyimpan dokumen (${res.status}).`);
-    }
-    setStore(data);
+    const savedLocal = saveLocalStore(mutated);
+    setStore(savedLocal);
 
     if (driveToken) {
-      await persistStateToDrive(data, driveToken, activeFolderId);
+      await persistStateToDrive(savedLocal, driveToken, activeFolderId);
       setDriveNotice('Tautan dokumen dan database Google Drive berhasil diperbarui.');
     }
   }
@@ -543,7 +560,7 @@ export default function App() {
     catatan: string;
     verifiedByBP: boolean;
   }) {
-    if (!activePeriod) return;
+    if (!activePeriod || !store) return;
     if (driveToken) {
       const unitObj = activePeriod.units.find((u) => u.id === params.unitId);
       const confirmed = await askUserConfirmation({
@@ -556,31 +573,24 @@ export default function App() {
       if (!confirmed) throw new Error('Penyimpanan dibatalkan.');
     }
 
-    const res = await fetch(
-      `/api/periods/${encodeURIComponent(activePeriod.id)}/units/${encodeURIComponent(params.unitId)}`,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          financial: params.financial,
-          catatan: params.catatan,
-          verifiedByBP: params.verifiedByBP,
-        }),
-      },
+    const savedLocal = saveLocalStore(
+      updateUnitInStore(store, {
+        periodId: activePeriod.id,
+        unitId: params.unitId,
+        financial: params.financial,
+        catatan: params.catatan,
+        verifiedByBP: params.verifiedByBP,
+      }),
     );
-    const data = (await res.json()) as AppStoreState & { error?: string };
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal menyimpan data keuangan.');
-    }
-    setStore(data);
+    setStore(savedLocal);
     if (driveToken) {
-      await persistStateToDrive(data, driveToken, activeFolderId);
+      await persistStateToDrive(savedLocal, driveToken, activeFolderId);
       setDriveNotice('Data keuangan berhasil disinkronkan ke Google Drive.');
     }
   }
 
   async function handleToggleVerify(unit: TreasuryUnit) {
-    if (!activePeriod) return;
+    if (!activePeriod || !store) return;
     if (driveToken) {
       const confirmed = await askUserConfirmation({
         title: 'Ubah Status Verifikasi di Google Drive',
@@ -595,28 +605,21 @@ export default function App() {
       if (!confirmed) return;
     }
 
-    const res = await fetch(
-      `/api/periods/${encodeURIComponent(activePeriod.id)}/units/${encodeURIComponent(unit.id)}`,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          verifiedByBP: !unit.verifiedByBP,
-        }),
-      },
+    const savedLocal = saveLocalStore(
+      updateUnitInStore(store, {
+        periodId: activePeriod.id,
+        unitId: unit.id,
+        verifiedByBP: !unit.verifiedByBP,
+      }),
     );
-    const data = (await res.json()) as AppStoreState & { error?: string };
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal memperbarui status verifikasi.');
-    }
-    setStore(data);
+    setStore(savedLocal);
     if (driveToken) {
-      await persistStateToDrive(data, driveToken, activeFolderId);
+      await persistStateToDrive(savedLocal, driveToken, activeFolderId);
     }
   }
 
   async function handleDeleteDocument(unitId: string, docId: string) {
-    if (!activePeriod) return;
+    if (!activePeriod || !store) return;
     const unitObj = activePeriod.units.find((u) => u.id === unitId);
     const targetDoc = unitObj?.documents.find((d) => d.id === docId);
 
@@ -639,34 +642,38 @@ export default function App() {
       if (!confirmed) return;
 
       if (willTrashDriveFile && targetDoc.driveFileId) {
-        await fetch(
-          `/api/drive/file/${encodeURIComponent(targetDoc.driveFileId)}`,
-          {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${driveToken}` },
-          },
-        );
+        try {
+          await trashDriveFileClient(driveToken, targetDoc.driveFileId);
+        } catch (err) {
+          if (err instanceof DriveUnauthorizedError) {
+            clearCachedAccessToken();
+            setDriveToken(null);
+            throw err;
+          }
+          throw err;
+        }
       }
     }
 
-    const res = await fetch(
-      `/api/periods/${encodeURIComponent(activePeriod.id)}/units/${encodeURIComponent(unitId)}/documents/${encodeURIComponent(docId)}`,
-      {
-        method: 'DELETE',
-      },
-    );
-    const data = (await res.json()) as AppStoreState & { error?: string };
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal menghapus dokumen.');
+    const { nextState: mutated, deletedDoc } = deleteDocumentInStore(store, {
+      periodId: activePeriod.id,
+      unitId,
+      docId,
+    });
+    if (deletedDoc?.storedName) {
+      await deleteLocalFileBlob(deletedDoc.storedName);
     }
-    setStore(data);
+
+    const savedLocal = saveLocalStore(mutated);
+    setStore(savedLocal);
     if (driveToken) {
-      await persistStateToDrive(data, driveToken, activeFolderId);
+      await persistStateToDrive(savedLocal, driveToken, activeFolderId);
       setDriveNotice('Dokumen berhasil dihapus dan database Google Drive diperbarui.');
     }
   }
 
   async function handleSaveSatker(satker: SatkerConfig) {
+    if (!store) return;
     if (driveToken) {
       const confirmed = await askUserConfirmation({
         title: 'Simpan Pengaturan Satker ke Google Drive',
@@ -681,21 +688,13 @@ export default function App() {
       if (!confirmed) throw new Error('Penyimpanan dibatalkan.');
     }
 
-    const res = await fetch('/api/satker', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(satker),
-    });
-    const data = (await res.json()) as AppStoreState & { error?: string };
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal menyimpan pengaturan Satker.');
-    }
-    setStore(data);
+    const savedLocal = saveLocalStore(updateSatkerInStore(store, satker));
+    setStore(savedLocal);
     if (driveToken) {
       await persistStateToDrive(
-        data,
+        savedLocal,
         driveToken,
-        data.driveDatabase?.folderId || activeFolderId,
+        savedLocal.driveDatabase?.folderId || activeFolderId,
       );
       setDriveNotice('Pengaturan Satker berhasil disinkronkan ke Google Drive.');
     }
@@ -705,7 +704,7 @@ export default function App() {
     unitId: string,
     payload: { namaUnit: string; namaBendahara: string; nip: string },
   ) {
-    if (!activePeriod) return;
+    if (!activePeriod || !store) return;
     if (driveToken) {
       const confirmed = await askUserConfirmation({
         title: 'Perbarui Profil Unit di Google Drive',
@@ -717,26 +716,24 @@ export default function App() {
       if (!confirmed) throw new Error('Pembaruan unit dibatalkan.');
     }
 
-    const res = await fetch(
-      `/api/periods/${encodeURIComponent(activePeriod.id)}/units/${encodeURIComponent(unitId)}`,
-      {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      },
+    const savedLocal = saveLocalStore(
+      updateUnitInStore(store, {
+        periodId: activePeriod.id,
+        unitId,
+        namaUnit: payload.namaUnit,
+        namaBendahara: payload.namaBendahara,
+        nip: payload.nip,
+      }),
     );
-    const data = (await res.json()) as AppStoreState & { error?: string };
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal memperbarui informasi unit.');
-    }
-    setStore(data);
+    setStore(savedLocal);
     if (driveToken) {
-      await persistStateToDrive(data, driveToken, activeFolderId);
+      await persistStateToDrive(savedLocal, driveToken, activeFolderId);
       setDriveNotice('Profil unit berhasil diperbarui di Google Drive.');
     }
   }
 
   async function handleResetDemoData() {
+    if (!store) return;
     if (driveToken) {
       const confirmed = await askUserConfirmation({
         title: 'Kosongkan Database di Google Drive',
@@ -749,15 +746,12 @@ export default function App() {
       if (!confirmed) return;
     }
 
-    const res = await fetch('/api/reset-demo', { method: 'POST' });
-    const data = (await res.json()) as AppStoreState & { error?: string };
-    if (!res.ok) {
-      throw new Error(data.error || 'Gagal mengatur ulang data.');
-    }
-    setStore(data);
-    setSelectedPeriodId(data.periods[0]?.id ?? '');
+    await clearAllLocalFiles();
+    const cleared = saveLocalStore(resetAllDataInStore(store));
+    setStore(cleared);
+    setSelectedPeriodId(cleared.periods[0]?.id ?? '');
     if (driveToken) {
-      await persistStateToDrive(data, driveToken, activeFolderId);
+      await persistStateToDrive(cleared, driveToken, activeFolderId);
       setDriveNotice('Database di Google Drive berhasil dikosongkan.');
     }
   }
@@ -865,13 +859,24 @@ export default function App() {
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   {driveToken
-                    ? `Terhubung sebagai ${driveUserEmail ?? 'Pengguna Google'} · Database lpj-database.json${
+                    ? `Terhubung sebagai ${driveUserEmail ?? 'Pengguna Google'} · Tersimpan di localStorage & Google Drive (lpj-database.json${
                         store.driveDatabase?.lastSyncedAt
-                          ? ` disinkronkan ${new Date(store.driveDatabase.lastSyncedAt).toLocaleString('id-ID')}`
+                          ? ` · ${new Date(store.driveDatabase.lastSyncedAt).toLocaleString('id-ID')}`
                           : ''
-                      }`
-                    : 'Masuk dengan Google untuk menyinkronkan database (lpj-database.json) dan menautkan berkas dari folder Drive ini.'}
+                      })`
+                    : 'Penyimpanan lokal browser (localStorage) aktif · Masuk dengan Google untuk sinkronisasi ke lpj-database.json & Google Sheets di folder Drive ini.'}
                 </p>
+                {store.driveDatabase?.spreadsheetUrl && (
+                  <a
+                    href={store.driveDatabase.spreadsheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 hover:underline mt-0.5"
+                  >
+                    <FileSpreadsheet className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>Buka Google Sheets: {store.driveDatabase.spreadsheetName ?? 'LPJ_Database_Konsolidasi'}</span>
+                  </a>
+                )}
               </div>
             </div>
 
@@ -895,6 +900,15 @@ export default function App() {
                   >
                     <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Simpan ke Drive</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={() => void handleSyncToGoogleSheets()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Google Sheets</span>
                   </button>
                   <button
                     type="button"
@@ -993,6 +1007,7 @@ export default function App() {
               onResetDemoData={handleResetDemoData}
               onLoadFromDrive={() => syncFromDrive()}
               onSaveToDrive={() => void handleExplicitSaveToDrive()}
+              onSyncToGoogleSheets={() => void handleSyncToGoogleSheets()}
               onGoogleSignIn={() => void handleGoogleSignIn()}
             />
           )}

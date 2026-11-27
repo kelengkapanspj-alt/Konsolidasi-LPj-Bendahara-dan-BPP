@@ -95,6 +95,10 @@ export interface DriveDatabaseMeta {
   databaseFileId?: string;
   databaseFileName: string;
   lastSyncedAt?: string;
+  spreadsheetId?: string;
+  spreadsheetName?: string;
+  spreadsheetUrl?: string;
+  lastSheetSyncedAt?: string;
 }
 
 export interface AppStoreState {

@@ -13,6 +13,7 @@ import {
   exportConsolidatedExcel,
   exportConsolidatedPDF,
 } from '../utils/exportReports';
+import { downloadDocumentArtifact } from '../utils/localFileStore';
 import {
   DOC_TYPE_DEFINITIONS,
   calculateUnitTotals,
@@ -435,21 +436,22 @@ export function ConsolidationReportView({
                               <span>Lihat</span>
                             </button>
                             {(doc.storedName || doc.driveFileId) && (
-                              <a
-                                href={
-                                  doc.storedName
-                                    ? `/api/files/${encodeURIComponent(doc.storedName)}?download=1`
-                                    : `https://drive.google.com/uc?export=download&id=${encodeURIComponent(doc.driveFileId ?? '')}`
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void downloadDocumentArtifact({
+                                    storedName: doc.storedName,
+                                    fileName: doc.fileName,
+                                    driveFileId: doc.driveFileId,
+                                    externalUrl: doc.externalUrl,
+                                  })
                                 }
-                                download={doc.storedName ? doc.fileName : undefined}
-                                target={doc.storedName ? undefined : '_blank'}
-                                rel={doc.storedName ? undefined : 'noopener noreferrer'}
                                 aria-label={`Unduh ${doc.fileName} dari ${u.kode}`}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded"
                               >
                                 <Download className="w-3 h-3" aria-hidden="true" />
                                 <span>Unduh</span>
-                              </a>
+                              </button>
                             )}
                           </div>
                         </td>

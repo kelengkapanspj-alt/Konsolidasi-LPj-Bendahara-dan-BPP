@@ -22,7 +22,14 @@ import type {
   UnitFinancialData,
   UploadedDocument,
 } from '../types/lpj';
+import { extractFinancialFromArrayBuffer } from '../utils/clientDocumentParser';
 import { parseExcelOrCsvFile } from '../utils/exportReports';
+import {
+  type DriveFolderFileItem,
+  listDriveFolderFiles,
+  resolveDriveLinkClient,
+} from '../utils/googleDriveClient';
+import { downloadDocumentArtifact } from '../utils/localFileStore';
 import {
   DOC_TYPE_DEFINITIONS,
   buildGoogleDriveFileViewUrl,
@@ -35,15 +42,7 @@ import {
 } from '../utils/lpjLogic';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
-export interface DriveFolderFileItem {
-  id: string;
-  name: string;
-  mimeType: string;
-  size: number;
-  webViewLink: string;
-  webContentLink: string | null;
-  modifiedTime: string | null;
-}
+export type { DriveFolderFileItem };
 
 interface UploadDocumentModalProps {
   isOpen: boolean;
@@ -194,20 +193,8 @@ export function UploadDocumentModal({
     setLoadingFolderFiles(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(
-        `/api/drive/folder-files?folderId=${encodeURIComponent(activeFolderId)}`,
-        {
-          headers: { Authorization: `Bearer ${driveAccessToken}` },
-        },
-      );
-      const data = (await res.json()) as {
-        files?: DriveFolderFileItem[];
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal memuat berkas dari folder Google Drive.');
-      }
-      setFolderFiles(data.files ?? []);
+      const files = await listDriveFolderFiles(driveAccessToken, activeFolderId);
+      setFolderFiles(files);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Gagal memuat berkas Google Drive.',
@@ -252,32 +239,10 @@ export function UploadDocumentModal({
     setErrorMsg(null);
     setParseNotice(null);
     try {
-      const res = await fetch('/api/drive/resolve-link', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${driveAccessToken}`,
-        },
-        body: JSON.stringify({
-          linkUrl: urlToResolve,
-          fileId: fileId ?? undefined,
-        }),
+      const data = await resolveDriveLinkClient(driveAccessToken, {
+        linkUrl: urlToResolve,
+        fileId: fileId ?? undefined,
       });
-      const data = (await res.json()) as {
-        fileId?: string;
-        fileName?: string;
-        mimeType?: string;
-        fileSize?: number;
-        webViewLink?: string;
-        parseReport?: {
-          matchedFields: Partial<UnitFinancialData>;
-          matchedCount: number;
-        };
-        error?: string;
-      };
-      if (!res.ok || !data.fileId) {
-        throw new Error(data.error || 'Gagal membaca file dari tautan Google Drive.');
-      }
 
       const viewLink = data.webViewLink || buildGoogleDriveFileViewUrl(data.fileId);
       setResolvedDriveMeta({
@@ -292,7 +257,7 @@ export function UploadDocumentModal({
       if (data.parseReport && data.parseReport.matchedCount > 0) {
         setFinancial((prev) => ({
           ...prev,
-          ...data.parseReport!.matchedFields,
+          ...data.parseReport.matchedFields,
         }));
         setParseNotice(
           `Tautan "${data.fileName}" berhasil dibaca dan ${data.parseReport.matchedCount} pos keuangan terisi otomatis.`,
@@ -366,31 +331,18 @@ export function UploadDocumentModal({
 
     if (lower.endsWith('.pdf')) {
       try {
-        const res = await fetch('/api/parse-document', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fileName: file.name,
-            fileBase64,
-          }),
-        });
-        if (res.ok) {
-          const parsed = (await res.json()) as {
-            matchedFields: Partial<UnitFinancialData>;
-            matchedCount: number;
-          };
-          if (parsed.matchedCount > 0) {
-            setFinancial((prev) => ({
-              ...prev,
-              ...parsed.matchedFields,
-            }));
-            setParseNotice(
-              `Berhasil membaca ${parsed.matchedCount} pos keuangan dari PDF "${file.name}".`,
-            );
-          } else {
-            setParseNotice(`PDF "${file.name}" siap diunggah.`);
-          }
+        const arrayBuf = await file.arrayBuffer();
+        const parsed = await extractFinancialFromArrayBuffer(arrayBuf, file.name);
+        if (parsed.matchedCount > 0) {
+          setFinancial((prev) => ({
+            ...prev,
+            ...parsed.matchedFields,
+          }));
+          setParseNotice(
+            `Berhasil membaca ${parsed.matchedCount} pos keuangan dari PDF "${file.name}".`,
+          );
+        } else {
+          setParseNotice(`PDF "${file.name}" siap diunggah.`);
         }
       } catch {
         setParseNotice(`PDF "${file.name}" siap diunggah.`);
@@ -974,21 +926,22 @@ export function UploadDocumentModal({
                             <span>Lihat</span>
                           </button>
                           {(doc.storedName || doc.driveFileId) && (
-                            <a
-                              href={
-                                doc.storedName
-                                  ? `/api/files/${encodeURIComponent(doc.storedName)}?download=1`
-                                  : `https://drive.google.com/uc?export=download&id=${encodeURIComponent(doc.driveFileId ?? '')}`
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void downloadDocumentArtifact({
+                                  storedName: doc.storedName,
+                                  fileName: doc.fileName,
+                                  driveFileId: doc.driveFileId,
+                                  externalUrl: doc.externalUrl,
+                                })
                               }
-                              download={doc.storedName ? doc.fileName : undefined}
-                              target={doc.storedName ? undefined : '_blank'}
-                              rel={doc.storedName ? undefined : 'noopener noreferrer'}
                               aria-label={`Unduh ${doc.fileName}`}
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded whitespace-nowrap"
                             >
                               <Download className="w-3.5 h-3.5" aria-hidden="true" />
                               <span>Unduh</span>
-                            </a>
+                            </button>
                           )}
                           <button
                             type="button"
