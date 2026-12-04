@@ -5,6 +5,7 @@ import {
   createPeriodInStore,
   deleteDocumentInStore,
   loadLocalStore,
+  normalizeStoreState,
   resetAllDataInStore,
   updateSatkerInStore,
   updateUnitInStore,
@@ -107,4 +108,13 @@ test('upsertDocumentInStore, deleteDocumentInStore, updateSatkerInStore, and res
   assert.equal(reset.satker.namaSatker, 'Satker Uji Vercel');
   assert.equal(reset.periods[0].units[0].documents.length, 0);
   assert.equal(reset.periods[0].units[0].financial.saldoAwal, 0);
+
+  const migrated = normalizeStoreState({
+    satker: { ...base.satker, namaSatker: 'Pangkalan PSDKP Batam' },
+    periods: base.periods,
+  });
+  assert.equal(
+    migrated.satker.namaSatker,
+    'Pangkalan PSDKP Batam Kelas II Batam',
+  );
 });

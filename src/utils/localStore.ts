@@ -165,9 +165,19 @@ export function normalizeStoreState(raw: unknown): AppStoreState {
     extractGoogleDriveFolderId(parsed.satker?.driveFolderId ?? '') ??
     DEFAULT_DRIVE_FOLDER_ID;
 
+  const rawSatkerName = (parsed.satker?.namaSatker ?? '').trim();
+  const normalizedSatkerName =
+    !rawSatkerName ||
+    rawSatkerName.toLowerCase() === 'pangkalan psdkp batam' ||
+    rawSatkerName.toLowerCase() ===
+      'balai besar pengelolaan keuangan & layanan operasional'
+      ? fallback.satker.namaSatker
+      : rawSatkerName;
+
   const normalizedSatker = {
     ...fallback.satker,
     ...(parsed.satker ?? {}),
+    namaSatker: normalizedSatkerName,
     driveFolderId: folderId,
   };
 

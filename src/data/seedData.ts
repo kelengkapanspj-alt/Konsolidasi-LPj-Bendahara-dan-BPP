@@ -10,7 +10,7 @@ export const DEFAULT_DRIVE_FOLDER_ID = '1JGvf0kL2mA2g1mSfF-Zfq-Qsrq7y5Ht0';
 export const DEFAULT_DRIVE_DATABASE_FILENAME = 'lpj-database.json';
 
 export const DEFAULT_SATKER: SatkerConfig = {
-  namaSatker: 'Balai Besar Pengelolaan Keuangan & Layanan Operasional',
+  namaSatker: 'Pangkalan PSDKP Batam Kelas II Batam',
   kodeSatker: '417820',
   kementerian: 'Kementerian Keuangan Republik Indonesia',
   kota: 'Jakarta',
