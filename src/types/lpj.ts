@@ -101,8 +101,28 @@ export interface DriveDatabaseMeta {
   lastSheetSyncedAt?: string;
 }
 
+export type UserSystemRole = 'ADMIN' | 'BENDAHARA' | 'BPP' | 'VIEWER';
+
+export type UserApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface RegisteredUser {
+  id: string;
+  email: string;
+  nama: string;
+  nip?: string;
+  role: UserSystemRole;
+  assignedUnitId: string;
+  approvalStatus: UserApprovalStatus;
+  registeredAt: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  catatan?: string;
+}
+
 export interface AppStoreState {
   satker: SatkerConfig;
   periods: MonthlyPeriod[];
   driveDatabase?: DriveDatabaseMeta;
+  users?: RegisteredUser[];
+  adminAccessCode?: string;
 }

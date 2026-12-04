@@ -4,6 +4,7 @@ import type {
   SatkerConfig,
   TreasuryUnit,
 } from '../types/lpj';
+import { createDefaultAdminUser } from '../utils/accessControl';
 
 export const DEFAULT_DRIVE_FOLDER_ID = '1JGvf0kL2mA2g1mSfF-Zfq-Qsrq7y5Ht0';
 export const DEFAULT_DRIVE_DATABASE_FILENAME = 'lpj-database.json';
@@ -180,5 +181,7 @@ export function createInitialSeedState(): AppStoreState {
       folderId: DEFAULT_DRIVE_FOLDER_ID,
       databaseFileName: DEFAULT_DRIVE_DATABASE_FILENAME,
     },
+    users: [createDefaultAdminUser()],
+    adminAccessCode: DEFAULT_SATKER.kodeSatker,
   };
 }

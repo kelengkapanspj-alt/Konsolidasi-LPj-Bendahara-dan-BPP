@@ -50,6 +50,7 @@ interface UploadDocumentModalProps {
   period: MonthlyPeriod;
   initialUnitId: string;
   initialDocType: DocTypeKey;
+  allowedUnitIds?: string[];
   driveFolderId: string;
   driveAccessToken: string | null;
   onGoogleSignIn: () => void;
@@ -104,6 +105,7 @@ export function UploadDocumentModal({
   period,
   initialUnitId,
   initialDocType,
+  allowedUnitIds,
   driveFolderId,
   driveAccessToken,
   onGoogleSignIn,
@@ -154,9 +156,19 @@ export function UploadDocumentModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeFolderId = driveFolderId || DEFAULT_DRIVE_FOLDER_ID;
+  const selectableUnits = useMemo(() => {
+    if (!allowedUnitIds || allowedUnitIds.length === 0) return period.units;
+    const filtered = period.units.filter((u) => allowedUnitIds.includes(u.id));
+    return filtered.length > 0 ? filtered : period.units;
+  }, [period.units, allowedUnitIds]);
+
   const activeUnit: TreasuryUnit = useMemo(() => {
-    return period.units.find((u) => u.id === selectedUnitId) ?? period.units[0];
-  }, [period.units, selectedUnitId]);
+    return (
+      selectableUnits.find((u) => u.id === selectedUnitId) ??
+      selectableUnits[0] ??
+      period.units[0]
+    );
+  }, [selectableUnits, period.units, selectedUnitId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -559,7 +571,7 @@ export function UploadDocumentModal({
                   }}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                 >
-                  {period.units.map((u) => (
+                  {selectableUnits.map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.kode} — {u.namaUnit} ({u.namaBendahara})
                     </option>

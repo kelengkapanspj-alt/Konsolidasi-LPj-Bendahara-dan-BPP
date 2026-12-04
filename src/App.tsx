@@ -6,7 +6,9 @@ import {
   ExternalLink,
   FileSpreadsheet,
   FolderOpen,
+  Lock,
   LogOut,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -23,6 +25,7 @@ import { SatkerSettingsView } from './components/SatkerSettingsView';
 import { type NavTab, Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { UploadDocumentModal } from './components/UploadDocumentModal';
+import { UsersAndRolesView } from './components/UsersAndRolesView';
 import { DEFAULT_DRIVE_FOLDER_ID } from './data/seedData';
 import type {
   AppStoreState,
@@ -32,7 +35,19 @@ import type {
   TreasuryUnit,
   UnitFinancialData,
   UploadedDocument,
+  UserApprovalStatus,
+  UserSystemRole,
 } from './types/lpj';
+import {
+  canUserUploadAny,
+  canUserUploadUnit,
+  canUserVerifyUnit,
+  findUserByEmail,
+  getPermittedUnitsForUser,
+  getRoleLabel,
+  isApprovedAdmin,
+  normalizeEmail,
+} from './utils/accessControl';
 import { downloadExcelTemplate } from './utils/exportReports';
 import {
   clearCachedAccessToken,
@@ -54,14 +69,22 @@ import {
   saveLocalFileFromBase64,
 } from './utils/localFileStore';
 import {
+  approveUserInStore,
   createPeriodInStore,
   deleteDocumentInStore,
+  deleteUserInStore,
+  loadLocalSessionEmail,
   loadLocalStore,
   makeStoredName,
+  registerUserInStore,
+  rejectUserInStore,
   resetAllDataInStore,
+  saveLocalSessionEmail,
   saveLocalStore,
+  updateAdminAccessCodeInStore,
   updateSatkerInStore,
   updateUnitInStore,
+  updateUserRoleAndUnitInStore,
   upsertDocumentInStore,
 } from './utils/localStore';
 import {
@@ -83,9 +106,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Google Drive Auth & Database Sync State (token kept strictly in memory)
+  // Google Drive Auth & User Access State (OAuth token kept strictly in memory)
   const [driveToken, setDriveToken] = useState<string | null>(null);
   const [driveUserEmail, setDriveUserEmail] = useState<string | null>(null);
+  const [localSessionEmail, setLocalSessionEmail] = useState<string | null>(() =>
+    loadLocalSessionEmail(),
+  );
   const [authBusy, setAuthBusy] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
   const [driveNotice, setDriveNotice] = useState<string | null>(null);
@@ -138,11 +164,11 @@ export default function App() {
     const unsubscribe = initAuth(
       (user, token) => {
         setDriveToken(token);
-        setDriveUserEmail(user.email ?? user.displayName ?? 'Akun Google');
+        setDriveUserEmail(user.email ? normalizeEmail(user.email) : user.displayName ?? null);
       },
-      () => {
+      (user) => {
         setDriveToken(null);
-        setDriveUserEmail(null);
+        setDriveUserEmail(user?.email ? normalizeEmail(user.email) : null);
       },
     );
     return () => unsubscribe();
@@ -270,10 +296,11 @@ export default function App() {
     setDriveNotice(null);
     try {
       const result = await googleSignIn();
+      const signedEmail = result.user.email
+        ? normalizeEmail(result.user.email)
+        : result.user.displayName ?? 'Akun Google';
       setDriveToken(result.accessToken);
-      setDriveUserEmail(
-        result.user.email ?? result.user.displayName ?? 'Akun Google',
-      );
+      setDriveUserEmail(signedEmail);
       await syncFromDrive(result.accessToken, activeFolderId);
     } catch (err) {
       setDriveError(
@@ -381,10 +408,189 @@ export default function App() {
     );
   }, [store, selectedPeriodId]);
 
+  const activeUserEmail = driveUserEmail ?? localSessionEmail;
+  const authMode: 'google' | 'local' | 'none' = driveUserEmail
+    ? 'google'
+    : localSessionEmail
+      ? 'local'
+      : 'none';
+
+  const activeUser = useMemo(
+    () => findUserByEmail(store?.users, activeUserEmail),
+    [store?.users, activeUserEmail],
+  );
+
+  const isAdmin = isApprovedAdmin(activeUser);
+  const canUploadAny = canUserUploadAny(activeUser);
+  const canVerify = canUserVerifyUnit(activeUser);
+
+  const canUploadForUnit = useCallback(
+    (unitId: string) => canUserUploadUnit(activeUser, unitId),
+    [activeUser],
+  );
+
+  const permittedUnitIds = useMemo(() => {
+    if (!activePeriod) return [];
+    return getPermittedUnitsForUser(activeUser, activePeriod.units).map((u) => u.id);
+  }, [activeUser, activePeriod]);
+
+  const pendingUsersCount = useMemo(() => {
+    if (!isAdmin || !store?.users) return 0;
+    return store.users.filter((u) => u.approvalStatus === 'PENDING').length;
+  }, [isAdmin, store?.users]);
+
+  const activeRoleLabel = activeUser
+    ? activeUser.approvalStatus === 'APPROVED'
+      ? getRoleLabel(activeUser.role)
+      : 'Menunggu Persetujuan'
+    : activeUserEmail
+      ? 'Belum Terdaftar'
+      : null;
+
   function openUploadFor(unitId: string, docType: DocTypeKey = 'LPJ') {
+    if (!canUserUploadUnit(activeUser, unitId)) {
+      setDriveError(
+        'Akses ditolak: Hanya email Bendahara atau BPP yang telah didaftarkan dan disetujui Admin yang dapat mengunggah atau menautkan LPJ.',
+      );
+      return;
+    }
+    setDriveError(null);
     setModalUnitId(unitId);
     setModalDocType(docType);
     setUploadModalOpen(true);
+  }
+
+  async function handleLocalSignIn(email: string, adminCode?: string) {
+    if (!store) return;
+    const normalized = normalizeEmail(email);
+    const targetUser = findUserByEmail(store.users, normalized);
+    if (
+      targetUser &&
+      targetUser.role === 'ADMIN' &&
+      targetUser.approvalStatus === 'APPROVED'
+    ) {
+      const expectedCode = store.adminAccessCode || store.satker.kodeSatker;
+      if ((adminCode ?? '').trim() !== expectedCode) {
+        throw new Error(
+          'Kode verifikasi Admin tidak sesuai. Gunakan Kode Satker pada Pengaturan Satker atau masuk via Google.',
+        );
+      }
+    }
+    saveLocalSessionEmail(normalized);
+    setLocalSessionEmail(normalized);
+    setDriveError(null);
+  }
+
+  async function handleSignOutSession() {
+    saveLocalSessionEmail(null);
+    setLocalSessionEmail(null);
+    if (driveUserEmail || driveToken) {
+      await logoutGoogle();
+      setDriveToken(null);
+      setDriveUserEmail(null);
+    }
+  }
+
+  async function handleRegisterUser(params: {
+    email: string;
+    nama: string;
+    nip?: string;
+    role: UserSystemRole;
+    assignedUnitId: string;
+    approvalStatus: UserApprovalStatus;
+    catatan?: string;
+  }) {
+    if (!store) return;
+    // Non-admins can only submit PENDING registrations for BENDAHARA or BPP
+    const safeRole: UserSystemRole = isAdmin
+      ? params.role
+      : params.role === 'BENDAHARA'
+        ? 'BENDAHARA'
+        : 'BPP';
+    const safeStatus: UserApprovalStatus = isAdmin
+      ? params.approvalStatus
+      : 'PENDING';
+
+    const nextState = saveLocalStore(
+      registerUserInStore(store, {
+        ...params,
+        role: safeRole,
+        approvalStatus: safeStatus,
+        approvedBy:
+          safeStatus === 'APPROVED'
+            ? activeUserEmail ?? 'Admin'
+            : undefined,
+      }),
+    );
+    setStore(nextState);
+    if (driveToken && isAdmin) {
+      await persistStateToDrive(nextState, driveToken, activeFolderId);
+    }
+  }
+
+  async function handleApproveUser(userId: string) {
+    if (!store || !isAdmin) {
+      throw new Error('Hanya Admin yang dapat menyetujui pengguna.');
+    }
+    const nextState = saveLocalStore(
+      approveUserInStore(store, userId, activeUserEmail ?? 'Admin'),
+    );
+    setStore(nextState);
+    if (driveToken) {
+      await persistStateToDrive(nextState, driveToken, activeFolderId);
+    }
+  }
+
+  async function handleRejectUser(userId: string) {
+    if (!store || !isAdmin) {
+      throw new Error('Hanya Admin yang dapat menolak pengguna.');
+    }
+    const nextState = saveLocalStore(
+      rejectUserInStore(store, userId, activeUserEmail ?? 'Admin'),
+    );
+    setStore(nextState);
+    if (driveToken) {
+      await persistStateToDrive(nextState, driveToken, activeFolderId);
+    }
+  }
+
+  async function handleUpdateUserRoleAndUnit(
+    userId: string,
+    role: UserSystemRole,
+    assignedUnitId: string,
+  ) {
+    if (!store || !isAdmin) {
+      throw new Error('Hanya Admin yang dapat mengubah peran pengguna.');
+    }
+    const nextState = saveLocalStore(
+      updateUserRoleAndUnitInStore(store, userId, role, assignedUnitId),
+    );
+    setStore(nextState);
+    if (driveToken) {
+      await persistStateToDrive(nextState, driveToken, activeFolderId);
+    }
+  }
+
+  async function handleDeleteUser(userId: string) {
+    if (!store || !isAdmin) {
+      throw new Error('Hanya Admin yang dapat menghapus pengguna.');
+    }
+    const nextState = saveLocalStore(deleteUserInStore(store, userId));
+    setStore(nextState);
+    if (driveToken) {
+      await persistStateToDrive(nextState, driveToken, activeFolderId);
+    }
+  }
+
+  async function handleUpdateAdminAccessCode(newCode: string) {
+    if (!store || !isAdmin) {
+      throw new Error('Hanya Admin yang dapat mengubah kode verifikasi Admin.');
+    }
+    const nextState = saveLocalStore(updateAdminAccessCodeInStore(store, newCode));
+    setStore(nextState);
+    if (driveToken) {
+      await persistStateToDrive(nextState, driveToken, activeFolderId);
+    }
   }
 
   async function handleCreatePeriod(bulan: number, tahun: number) {
@@ -426,6 +632,11 @@ export default function App() {
     catatan: string;
   }) {
     if (!activePeriod || !store) return;
+    if (!canUserUploadUnit(activeUser, params.unitId)) {
+      throw new Error(
+        'Akses ditolak: Hanya email Bendahara atau BPP yang telah didaftarkan dan disetujui Admin yang dapat mengunggah atau menautkan LPJ.',
+      );
+    }
 
     let finalExternalUrl = params.externalUrl?.trim() || undefined;
     let finalDriveFileId =
@@ -561,6 +772,9 @@ export default function App() {
     verifiedByBP: boolean;
   }) {
     if (!activePeriod || !store) return;
+    if (!canUserUploadUnit(activeUser, params.unitId)) {
+      throw new Error('Akses ditolak: Email Anda belum disetujui Admin untuk unit ini.');
+    }
     if (driveToken) {
       const unitObj = activePeriod.units.find((u) => u.id === params.unitId);
       const confirmed = await askUserConfirmation({
@@ -591,6 +805,10 @@ export default function App() {
 
   async function handleToggleVerify(unit: TreasuryUnit) {
     if (!activePeriod || !store) return;
+    if (!canVerify) {
+      setDriveError('Hanya Admin atau Bendahara Pengeluaran yang disetujui yang dapat memverifikasi unit.');
+      return;
+    }
     if (driveToken) {
       const confirmed = await askUserConfirmation({
         title: 'Ubah Status Verifikasi di Google Drive',
@@ -620,6 +838,9 @@ export default function App() {
 
   async function handleDeleteDocument(unitId: string, docId: string) {
     if (!activePeriod || !store) return;
+    if (!canUserUploadUnit(activeUser, unitId)) {
+      throw new Error('Akses ditolak: Anda tidak memiliki izin menghapus dokumen unit ini.');
+    }
     const unitObj = activePeriod.units.find((u) => u.id === unitId);
     const targetDoc = unitObj?.documents.find((d) => d.id === docId);
 
@@ -813,6 +1034,7 @@ export default function App() {
         onSelectPeriod={setSelectedPeriodId}
         onCreatePeriod={handleCreatePeriod}
         onDownloadTemplate={() => downloadExcelTemplate('Bendahara_BPP')}
+        pendingUsersCount={pendingUsersCount}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -823,12 +1045,18 @@ export default function App() {
           satkerName={store.satker.namaSatker}
           periodLabel={activePeriod.label}
           driveConnected={Boolean(driveToken)}
-          driveUserEmail={driveUserEmail}
+          activeUserEmail={activeUserEmail}
+          activeRoleLabel={activeRoleLabel}
+          canUploadAny={canUploadAny}
           authBusy={authBusy}
           onGoogleSignIn={() => void handleGoogleSignIn()}
+          onOpenUsersTab={() => setActiveTab('users')}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenUploadModal={() =>
-            openUploadFor(activePeriod.units[0]?.id ?? 'bp-pusat', 'LPJ')
+            openUploadFor(
+              permittedUnitIds[0] ?? activePeriod.units[0]?.id ?? 'bp-pusat',
+              'LPJ',
+            )
           }
         />
 
@@ -931,6 +1159,39 @@ export default function App() {
             </div>
           </section>
 
+          {activeTab === 'overview' && !canUploadAny && (
+            <section
+              aria-label="Status Hak Akses Unggah LPJ"
+              className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-amber-900"
+            >
+              <div className="flex items-start sm:items-center gap-2.5">
+                <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+                <div>
+                  <span className="font-semibold">
+                    {isAdmin
+                      ? 'Mode Admin Aktif:'
+                      : activeUser?.approvalStatus === 'PENDING'
+                        ? 'Menunggu Persetujuan Admin:'
+                        : 'Akses Unggah LPJ Terkunci:'}
+                  </span>{' '}
+                  {isAdmin
+                    ? 'Sebagai Admin, Anda dapat mendaftarkan & menyetujui email Bendahara atau BPP di menu Pengguna & Peran. Hanya email Bendahara/BPP yang disetujui Admin yang dapat mengunggah LPJ.'
+                    : activeUser?.approvalStatus === 'PENDING'
+                      ? `Email ${activeUserEmail} menunggu persetujuan Admin sebelum dapat mengunggah atau menautkan LPJ.`
+                      : 'Masuk dengan email Bendahara atau BPP yang telah didaftarkan dan disetujui Admin untuk mengunggah/menautkan dokumen LPJ.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('users')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Pengguna &amp; Peran</span>
+              </button>
+            </section>
+          )}
+
           {driveError && (
             <div
               className="px-4 py-3 bg-red-50 border border-red-200 rounded-md flex items-center justify-between gap-2 text-xs text-red-700"
@@ -974,6 +1235,8 @@ export default function App() {
           {activeTab === 'overview' && (
             <OverviewDashboard
               period={activePeriod}
+              canUploadUnit={canUploadForUnit}
+              canVerify={canVerify}
               onOpenUnitUpload={(unitId) => openUploadFor(unitId, 'LPJ')}
               onToggleVerify={handleToggleVerify}
             />
@@ -982,7 +1245,10 @@ export default function App() {
           {activeTab === 'matrix' && (
             <CompletenessMatrix
               period={activePeriod}
+              canUploadAny={canUploadAny}
+              canUploadUnit={canUploadForUnit}
               onSelectCell={(unitId, docType) => openUploadFor(unitId, docType)}
+              onOpenUsersTab={() => setActiveTab('users')}
             />
           )}
 
@@ -993,6 +1259,26 @@ export default function App() {
               onPreviewDocument={(doc, unitLabel) =>
                 setPreviewTarget({ doc, unitLabel })
               }
+            />
+          )}
+
+          {activeTab === 'users' && (
+            <UsersAndRolesView
+              users={store.users ?? []}
+              units={activePeriod.units}
+              activeEmail={activeUserEmail}
+              activeUser={activeUser}
+              authMode={authMode}
+              authBusy={authBusy}
+              onGoogleSignIn={() => void handleGoogleSignIn()}
+              onLocalSignIn={handleLocalSignIn}
+              onSignOutSession={handleSignOutSession}
+              onRegisterUser={handleRegisterUser}
+              onApproveUser={handleApproveUser}
+              onRejectUser={handleRejectUser}
+              onUpdateUserRoleAndUnit={handleUpdateUserRoleAndUnit}
+              onDeleteUser={handleDeleteUser}
+              onUpdateAdminAccessCode={handleUpdateAdminAccessCode}
             />
           )}
 
@@ -1020,6 +1306,7 @@ export default function App() {
         period={activePeriod}
         initialUnitId={modalUnitId}
         initialDocType={modalDocType}
+        allowedUnitIds={permittedUnitIds}
         driveFolderId={activeFolderId}
         driveAccessToken={driveToken}
         onGoogleSignIn={() => void handleGoogleSignIn()}

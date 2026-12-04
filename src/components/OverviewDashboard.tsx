@@ -1,4 +1,4 @@
-import { Check, FileUp, Search, SlidersHorizontal } from 'lucide-react';
+import { Check, FileUp, Lock, Search, SlidersHorizontal } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { MonthlyPeriod, TreasuryUnit, UnitStatusLabel } from '../types/lpj';
 import {
@@ -11,6 +11,8 @@ import { StatusText } from './StatusText';
 
 interface OverviewDashboardProps {
   period: MonthlyPeriod;
+  canUploadUnit: (unitId: string) => boolean;
+  canVerify: boolean;
   onOpenUnitUpload: (unitId: string) => void;
   onToggleVerify: (unit: TreasuryUnit) => Promise<void>;
 }
@@ -19,6 +21,8 @@ type FilterOption = 'ALL' | UnitStatusLabel;
 
 export function OverviewDashboard({
   period,
+  canUploadUnit,
+  canVerify,
   onOpenUnitUpload,
   onToggleVerify,
 }: OverviewDashboardProps) {
@@ -236,7 +240,7 @@ export function OverviewDashboard({
                       </td>
                       <td className="py-2 pl-2 pr-4 align-middle text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          {canQuickVerify && (
+                          {canQuickVerify && canVerify && (
                             <button
                               type="button"
                               disabled={verifyingId === unit.id}
@@ -256,24 +260,37 @@ export function OverviewDashboard({
                               <span>{unit.verifiedByBP ? 'Terverifikasi' : 'Verifikasi'}</span>
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => onOpenUnitUpload(unit.id)}
-                            aria-label={`Kelola dokumen dan data ${unit.kode}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors whitespace-nowrap"
-                          >
-                            {evalResult.totalUploadedDocs === 0 ? (
-                              <>
-                                <FileUp className="w-3 h-3" aria-hidden="true" />
-                                <span>Unggah</span>
-                              </>
-                            ) : (
-                              <>
-                                <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-                                <span>Kelola</span>
-                              </>
-                            )}
-                          </button>
+                          {canUploadUnit(unit.id) ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenUnitUpload(unit.id)}
+                              aria-label={`Kelola dokumen dan data ${unit.kode}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors whitespace-nowrap"
+                            >
+                              {evalResult.totalUploadedDocs === 0 ? (
+                                <>
+                                  <FileUp className="w-3 h-3" aria-hidden="true" />
+                                  <span>Unggah</span>
+                                </>
+                              ) : (
+                                <>
+                                  <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                                  <span>Kelola</span>
+                                </>
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled
+                              aria-label={`Akses unggah terkunci untuk ${unit.kode}`}
+                              title="Hanya email Bendahara atau BPP yang disetujui Admin yang dapat mengunggah"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-400 bg-slate-100 border border-slate-200 rounded cursor-not-allowed whitespace-nowrap"
+                            >
+                              <Lock className="w-3 h-3" aria-hidden="true" />
+                              <span>Terkunci</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -1,4 +1,4 @@
-import { CheckCircle2, FilePlus2, Minus } from 'lucide-react';
+import { CheckCircle2, FilePlus2, Lock, Minus } from 'lucide-react';
 import type { DocTypeKey, MonthlyPeriod } from '../types/lpj';
 import {
   DOC_TYPE_DEFINITIONS,
@@ -7,22 +7,52 @@ import {
 
 interface CompletenessMatrixProps {
   period: MonthlyPeriod;
+  canUploadAny: boolean;
+  canUploadUnit: (unitId: string) => boolean;
   onSelectCell: (unitId: string, docType: DocTypeKey) => void;
+  onOpenUsersTab: () => void;
 }
 
 export function CompletenessMatrix({
   period,
+  canUploadAny,
+  canUploadUnit,
   onSelectCell,
+  onOpenUsersTab,
 }: CompletenessMatrixProps) {
   return (
     <div className="space-y-4">
+      {!canUploadAny && (
+        <div
+          className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-amber-900"
+          role="status"
+        >
+          <div className="flex items-start sm:items-center gap-2">
+            <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+            <span>
+              <strong>Akses Unggah Matriks Terkunci:</strong> Hanya email{' '}
+              <strong>Bendahara</strong> dan <strong>BPP</strong> yang didaftarkan dan disetujui Admin yang dapat mengunggah atau menautkan dokumen LPJ.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenUsersTab}
+            className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap shrink-0"
+          >
+            Buka Pengguna &amp; Peran
+          </button>
+        </div>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
           <h2 className="font-display text-sm font-semibold text-slate-900">
             Matriks Kelengkapan Berkas LPJ ({period.label})
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Klik sel pada tabel untuk mengunggah atau mengganti dokumen per unit kerja dan jenis pembukuan.
+            {canUploadAny
+              ? 'Klik sel pada tabel untuk mengunggah atau mengganti dokumen sesuai unit kerja yang diizinkan.'
+              : 'Tampilan baca saja. Masuk dengan akun Bendahara atau BPP yang disetujui Admin untuk mengunggah dokumen.'}
           </p>
         </div>
         <div className="flex items-center gap-4 text-xs text-slate-600 whitespace-nowrap">
@@ -67,6 +97,7 @@ export function CompletenessMatrix({
             <tbody className="divide-y divide-slate-200 text-xs">
               {period.units.map((unit) => {
                 const evalResult = evaluateUnitCompleteness(unit);
+                const unitAllowed = canUploadUnit(unit.id);
                 return (
                   <tr key={unit.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-2 px-3 align-middle whitespace-nowrap">
@@ -89,20 +120,39 @@ export function CompletenessMatrix({
                         <td key={def.key} className="py-1.5 px-1 text-center align-middle">
                           <button
                             type="button"
+                            disabled={!unitAllowed}
                             onClick={() => onSelectCell(unit.id, def.key)}
-                            aria-label={`${hasDoc ? 'Lihat atau perbarui' : 'Unggah'} ${def.label} untuk ${unit.kode}`}
+                            aria-label={
+                              unitAllowed
+                                ? `${hasDoc ? 'Lihat atau perbarui' : 'Unggah'} ${def.label} untuk ${unit.kode}`
+                                : `Terkunci: ${def.label} untuk ${unit.kode}`
+                            }
+                            title={
+                              unitAllowed
+                                ? `${def.label} — ${unit.kode}`
+                                : 'Akses unggah hanya untuk email Bendahara & BPP yang disetujui Admin'
+                            }
                             className={`w-full min-h-[32px] px-1.5 py-1 rounded border text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
-                              hasDoc
-                                ? 'border-emerald-200 bg-emerald-50/60 text-emerald-700 hover:bg-emerald-100/70'
-                                : def.required
-                                  ? 'border-amber-200 bg-amber-50/50 text-amber-700 hover:bg-amber-100/60'
-                                  : 'border-slate-200 bg-white text-slate-400 hover:text-slate-700 hover:bg-slate-50'
+                              !unitAllowed
+                                ? hasDoc
+                                  ? 'border-emerald-200/70 bg-emerald-50/40 text-emerald-700/80 cursor-not-allowed'
+                                  : 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
+                                : hasDoc
+                                  ? 'border-emerald-200 bg-emerald-50/60 text-emerald-700 hover:bg-emerald-100/70'
+                                  : def.required
+                                    ? 'border-amber-200 bg-amber-50/50 text-amber-700 hover:bg-amber-100/60'
+                                    : 'border-slate-200 bg-white text-slate-400 hover:text-slate-700 hover:bg-slate-50'
                             }`}
                           >
                             {hasDoc ? (
                               <>
                                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                                 <span>{docs.length > 1 ? `${docs.length} File` : 'Ada'}</span>
+                              </>
+                            ) : !unitAllowed ? (
+                              <>
+                                <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                <span>Terkunci</span>
                               </>
                             ) : def.required ? (
                               <>

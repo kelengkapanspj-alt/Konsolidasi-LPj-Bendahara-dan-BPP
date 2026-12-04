@@ -446,6 +446,44 @@ export async function syncDatabaseToGoogleSheet(
   ]);
   XLSX.utils.book_append_sheet(wb, wsSatker, 'Profil_Satker');
 
+  const usersList = state.users ?? [];
+  const allUnits = state.periods[0]?.units ?? [];
+  const userRows = usersList.map((u) => {
+    const unitLabel =
+      !u.assignedUnitId || u.assignedUnitId === 'ALL'
+        ? 'Semua Unit (BP + 10 BPP)'
+        : allUnits.find((unit) => unit.id === u.assignedUnitId)?.namaUnit ??
+          u.assignedUnitId;
+    return [
+      u.email,
+      u.nama,
+      u.nip || '-',
+      u.role,
+      unitLabel,
+      u.approvalStatus,
+      u.approvedBy || '-',
+      u.approvedAt || '-',
+      u.registeredAt,
+    ];
+  });
+  const wsUsers = XLSX.utils.aoa_to_sheet([
+    [
+      'Email',
+      'Nama',
+      'NIP',
+      'Peran',
+      'Unit Kerja',
+      'Status Persetujuan',
+      'Disetujui Oleh',
+      'Waktu Persetujuan',
+      'Waktu Daftar',
+    ],
+    ...(userRows.length > 0
+      ? userRows
+      : [['-', 'Belum ada pengguna', '-', '-', '-', '-', '-', '-', '-']]),
+  ]);
+  XLSX.utils.book_append_sheet(wb, wsUsers, 'Pengguna_dan_Peran');
+
   const xlsxArray = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
   const contentBytes = new Uint8Array(xlsxArray);
 

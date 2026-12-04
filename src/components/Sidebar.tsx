@@ -5,12 +5,13 @@ import {
   FileSpreadsheet,
   FileText,
   LayoutDashboard,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
 import type { MonthlyPeriod } from '../types/lpj';
 
-export type NavTab = 'overview' | 'matrix' | 'consolidation' | 'settings';
+export type NavTab = 'overview' | 'matrix' | 'consolidation' | 'users' | 'settings';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -20,6 +21,7 @@ interface SidebarProps {
   onSelectPeriod: (periodId: string) => void;
   onCreatePeriod: (bulan: number, tahun: number) => Promise<void>;
   onDownloadTemplate: () => void;
+  pendingUsersCount?: number;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -47,6 +49,7 @@ export function Sidebar({
   onSelectPeriod,
   onCreatePeriod,
   onDownloadTemplate,
+  pendingUsersCount = 0,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
@@ -60,6 +63,7 @@ export function Sidebar({
     { id: 'overview', label: 'Ringkasan Unit', icon: LayoutDashboard },
     { id: 'matrix', label: 'Matriks Kelengkapan', icon: CheckSquare },
     { id: 'consolidation', label: 'Laporan Konsolidasi', icon: FileText },
+    { id: 'users', label: 'Pengguna & Peran', icon: ShieldCheck },
     { id: 'settings', label: 'Pengaturan Satker', icon: Building2 },
   ];
 
@@ -214,6 +218,11 @@ export function Sidebar({
                 aria-hidden="true"
               />
               <span>{item.label}</span>
+              {item.id === 'users' && pendingUsersCount > 0 && (
+                <span className="ml-auto font-mono tabular-nums text-[11px] font-semibold text-amber-700">
+                  {pendingUsersCount}
+                </span>
+              )}
             </button>
           );
         })}

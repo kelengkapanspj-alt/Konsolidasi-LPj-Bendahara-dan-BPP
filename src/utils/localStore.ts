@@ -7,13 +7,22 @@ import {
 import type {
   AppStoreState,
   DocTypeKey,
+  RegisteredUser,
   SatkerConfig,
   UnitFinancialData,
   UploadedDocument,
+  UserApprovalStatus,
+  UserSystemRole,
 } from '../types/lpj';
+import {
+  createDefaultAdminUser,
+  isValidEmail,
+  normalizeEmail,
+} from './accessControl';
 import { extractGoogleDriveFolderId } from './lpjLogic';
 
 export const LOCAL_STORAGE_KEY = 'lpj_konsolidasi_store_v1';
+export const LOCAL_SESSION_EMAIL_KEY = 'lpj_konsolidasi_active_email_v1';
 
 const MONTH_NAMES_ID = [
   'Januari',
@@ -57,6 +66,94 @@ function sanitizeFinancial(
   };
 }
 
+function sanitizeUserRole(raw: unknown): UserSystemRole {
+  if (raw === 'ADMIN' || raw === 'BENDAHARA' || raw === 'BPP' || raw === 'VIEWER') {
+    return raw;
+  }
+  return 'BPP';
+}
+
+function sanitizeApprovalStatus(raw: unknown): UserApprovalStatus {
+  if (raw === 'APPROVED' || raw === 'PENDING' || raw === 'REJECTED') {
+    return raw;
+  }
+  return 'PENDING';
+}
+
+function normalizeUsersList(rawUsers: unknown): RegisteredUser[] {
+  const defaultAdmin = createDefaultAdminUser();
+  if (!Array.isArray(rawUsers) || rawUsers.length === 0) {
+    return [defaultAdmin];
+  }
+
+  const seenEmails = new Set<string>();
+  const cleaned: RegisteredUser[] = [];
+
+  for (const item of rawUsers) {
+    if (!item || typeof item !== 'object') continue;
+    const candidate = item as Partial<RegisteredUser>;
+    const email = normalizeEmail(typeof candidate.email === 'string' ? candidate.email : '');
+    if (!isValidEmail(email) || seenEmails.has(email)) continue;
+    seenEmails.add(email);
+
+    cleaned.push({
+      id:
+        typeof candidate.id === 'string' && candidate.id.trim()
+          ? candidate.id.trim()
+          : `usr-${Math.random().toString(36).slice(2, 9)}`,
+      email,
+      nama:
+        typeof candidate.nama === 'string' && candidate.nama.trim()
+          ? candidate.nama.trim()
+          : email.split('@')[0],
+      nip: typeof candidate.nip === 'string' ? candidate.nip.trim() : undefined,
+      role: sanitizeUserRole(candidate.role),
+      assignedUnitId:
+        typeof candidate.assignedUnitId === 'string' && candidate.assignedUnitId.trim()
+          ? candidate.assignedUnitId.trim()
+          : 'ALL',
+      approvalStatus: sanitizeApprovalStatus(candidate.approvalStatus),
+      registeredAt:
+        typeof candidate.registeredAt === 'string' && candidate.registeredAt
+          ? candidate.registeredAt
+          : new Date().toISOString(),
+      approvedAt:
+        typeof candidate.approvedAt === 'string' ? candidate.approvedAt : undefined,
+      approvedBy:
+        typeof candidate.approvedBy === 'string' ? candidate.approvedBy : undefined,
+      catatan:
+        typeof candidate.catatan === 'string' ? candidate.catatan.trim() : undefined,
+    });
+  }
+
+  if (cleaned.length === 0) {
+    return [defaultAdmin];
+  }
+
+  const hasApprovedAdmin = cleaned.some(
+    (u) => u.role === 'ADMIN' && u.approvalStatus === 'APPROVED',
+  );
+  if (!hasApprovedAdmin) {
+    const existingDefaultIdx = cleaned.findIndex(
+      (u) => u.email === defaultAdmin.email,
+    );
+    if (existingDefaultIdx >= 0) {
+      cleaned[existingDefaultIdx] = {
+        ...cleaned[existingDefaultIdx],
+        role: 'ADMIN',
+        approvalStatus: 'APPROVED',
+        approvedBy: cleaned[existingDefaultIdx].approvedBy ?? 'Sistem',
+        approvedAt:
+          cleaned[existingDefaultIdx].approvedAt ?? new Date().toISOString(),
+      };
+    } else {
+      cleaned.unshift(defaultAdmin);
+    }
+  }
+
+  return cleaned;
+}
+
 export function normalizeStoreState(raw: unknown): AppStoreState {
   const fallback = createInitialSeedState();
   if (!raw || typeof raw !== 'object') {
@@ -68,12 +165,14 @@ export function normalizeStoreState(raw: unknown): AppStoreState {
     extractGoogleDriveFolderId(parsed.satker?.driveFolderId ?? '') ??
     DEFAULT_DRIVE_FOLDER_ID;
 
+  const normalizedSatker = {
+    ...fallback.satker,
+    ...(parsed.satker ?? {}),
+    driveFolderId: folderId,
+  };
+
   return {
-    satker: {
-      ...fallback.satker,
-      ...(parsed.satker ?? {}),
-      driveFolderId: folderId,
-    },
+    satker: normalizedSatker,
     periods:
       Array.isArray(parsed.periods) && parsed.periods.length > 0
         ? parsed.periods
@@ -89,6 +188,11 @@ export function normalizeStoreState(raw: unknown): AppStoreState {
       spreadsheetUrl: parsed.driveDatabase?.spreadsheetUrl,
       lastSheetSyncedAt: parsed.driveDatabase?.lastSheetSyncedAt,
     },
+    users: normalizeUsersList(parsed.users),
+    adminAccessCode:
+      typeof parsed.adminAccessCode === 'string' && parsed.adminAccessCode.trim()
+        ? parsed.adminAccessCode.trim()
+        : normalizedSatker.kodeSatker || fallback.satker.kodeSatker,
   };
 }
 
@@ -435,4 +539,211 @@ export function isValidDocTypeKey(key: string): key is DocTypeKey {
     key === 'BP_PAJAK' ||
     key === 'LAINNYA'
   );
+}
+
+export function loadLocalSessionEmail(): string | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const val = window.localStorage.getItem(LOCAL_SESSION_EMAIL_KEY);
+    return val ? normalizeEmail(val) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalSessionEmail(email: string | null): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (!email) {
+      window.localStorage.removeItem(LOCAL_SESSION_EMAIL_KEY);
+    } else {
+      window.localStorage.setItem(LOCAL_SESSION_EMAIL_KEY, normalizeEmail(email));
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function registerUserInStore(
+  state: AppStoreState,
+  params: {
+    email: string;
+    nama: string;
+    nip?: string;
+    role: UserSystemRole;
+    assignedUnitId: string;
+    approvalStatus: UserApprovalStatus;
+    approvedBy?: string;
+    catatan?: string;
+  },
+): AppStoreState {
+  const email = normalizeEmail(params.email);
+  if (!isValidEmail(email)) {
+    throw new Error('Format alamat email tidak valid.');
+  }
+  const nama = params.nama.trim();
+  if (!nama) {
+    throw new Error('Nama lengkap pengguna wajib diisi.');
+  }
+
+  const users = state.users ?? [createDefaultAdminUser()];
+  if (users.some((u) => normalizeEmail(u.email) === email)) {
+    throw new Error(`Email "${email}" sudah terdaftar pada daftar pengguna.`);
+  }
+
+  const now = new Date().toISOString();
+  const newUser: RegisteredUser = {
+    id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    email,
+    nama,
+    nip: params.nip?.trim() || undefined,
+    role: params.role,
+    assignedUnitId: params.assignedUnitId || 'ALL',
+    approvalStatus: params.approvalStatus,
+    registeredAt: now,
+    approvedAt: params.approvalStatus === 'APPROVED' ? now : undefined,
+    approvedBy:
+      params.approvalStatus === 'APPROVED' ? params.approvedBy ?? 'Admin' : undefined,
+    catatan: params.catatan?.trim() || undefined,
+  };
+
+  return {
+    ...state,
+    users: [newUser, ...users],
+  };
+}
+
+function countRemainingApprovedAdmins(
+  users: RegisteredUser[],
+  excludeUserId?: string,
+): number {
+  return users.filter(
+    (u) =>
+      u.id !== excludeUserId &&
+      u.role === 'ADMIN' &&
+      u.approvalStatus === 'APPROVED',
+  ).length;
+}
+
+export function approveUserInStore(
+  state: AppStoreState,
+  userId: string,
+  approvedByEmail: string,
+): AppStoreState {
+  const users = state.users ?? [createDefaultAdminUser()];
+  const exists = users.some((u) => u.id === userId);
+  if (!exists) throw new Error('Pengguna tidak ditemukan.');
+
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    users: users.map((u) =>
+      u.id === userId
+        ? {
+            ...u,
+            approvalStatus: 'APPROVED',
+            approvedAt: now,
+            approvedBy: approvedByEmail,
+          }
+        : u,
+    ),
+  };
+}
+
+export function rejectUserInStore(
+  state: AppStoreState,
+  userId: string,
+  rejectedByEmail: string,
+): AppStoreState {
+  const users = state.users ?? [createDefaultAdminUser()];
+  const target = users.find((u) => u.id === userId);
+  if (!target) throw new Error('Pengguna tidak ditemukan.');
+  if (
+    target.role === 'ADMIN' &&
+    target.approvalStatus === 'APPROVED' &&
+    countRemainingApprovedAdmins(users, userId) === 0
+  ) {
+    throw new Error('Tidak dapat menolak satu-satunya Admin yang aktif.');
+  }
+
+  return {
+    ...state,
+    users: users.map((u) =>
+      u.id === userId
+        ? {
+            ...u,
+            approvalStatus: 'REJECTED',
+            approvedAt: new Date().toISOString(),
+            approvedBy: rejectedByEmail,
+          }
+        : u,
+    ),
+  };
+}
+
+export function updateUserRoleAndUnitInStore(
+  state: AppStoreState,
+  userId: string,
+  role: UserSystemRole,
+  assignedUnitId: string,
+): AppStoreState {
+  const users = state.users ?? [createDefaultAdminUser()];
+  const target = users.find((u) => u.id === userId);
+  if (!target) throw new Error('Pengguna tidak ditemukan.');
+  if (
+    target.role === 'ADMIN' &&
+    target.approvalStatus === 'APPROVED' &&
+    role !== 'ADMIN' &&
+    countRemainingApprovedAdmins(users, userId) === 0
+  ) {
+    throw new Error('Harus ada minimal satu Admin yang disetujui.');
+  }
+
+  return {
+    ...state,
+    users: users.map((u) =>
+      u.id === userId
+        ? {
+            ...u,
+            role,
+            assignedUnitId: assignedUnitId || 'ALL',
+          }
+        : u,
+    ),
+  };
+}
+
+export function deleteUserInStore(
+  state: AppStoreState,
+  userId: string,
+): AppStoreState {
+  const users = state.users ?? [createDefaultAdminUser()];
+  const target = users.find((u) => u.id === userId);
+  if (!target) throw new Error('Pengguna tidak ditemukan.');
+  if (
+    target.role === 'ADMIN' &&
+    target.approvalStatus === 'APPROVED' &&
+    countRemainingApprovedAdmins(users, userId) === 0
+  ) {
+    throw new Error('Tidak dapat menghapus satu-satunya Admin yang aktif.');
+  }
+
+  return {
+    ...state,
+    users: users.filter((u) => u.id !== userId),
+  };
+}
+
+export function updateAdminAccessCodeInStore(
+  state: AppStoreState,
+  newCode: string,
+): AppStoreState {
+  const trimmed = newCode.trim();
+  if (trimmed.length < 4) {
+    throw new Error('Kode verifikasi Admin minimal 4 karakter.');
+  }
+  return {
+    ...state,
+    adminAccessCode: trimmed,
+  };
 }
