@@ -92,6 +92,7 @@ import {
   buildGoogleDriveFolderUrl,
   extractGoogleDriveFileId,
 } from './utils/lpjLogic';
+import { applyEmbedDocumentClass, isEmbedMode } from './utils/embedMode';
 
 interface PendingConfirmState {
   request: DriveConfirmRequest;
@@ -99,6 +100,12 @@ interface PendingConfirmState {
 }
 
 export default function App() {
+  const isEmbed = useMemo(() => isEmbedMode(), []);
+
+  useEffect(() => {
+    applyEmbedDocumentClass(isEmbed);
+  }, [isEmbed]);
+
   const [store, setStore] = useState<AppStoreState | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -979,18 +986,20 @@ export default function App() {
 
   if (loading && !store) {
     return (
-      <div className="min-h-screen bg-slate-50 flex">
-        <div className="hidden lg:block w-[240px] bg-white border-r border-slate-200 p-4 space-y-4">
-          <div className="h-7 w-36 bg-slate-200 rounded animate-pulse" />
-          <div className="h-9 w-full bg-slate-100 rounded animate-pulse" />
-          <div className="space-y-2 pt-4">
+      <div className={isEmbed ? 'bg-white flex' : 'min-h-screen bg-slate-50 flex'}>
+        {!isEmbed && (
+          <div className="hidden lg:block w-[240px] bg-white border-r border-slate-200 p-4 space-y-4">
+            <div className="h-7 w-36 bg-slate-200 rounded animate-pulse" />
             <div className="h-9 w-full bg-slate-100 rounded animate-pulse" />
-            <div className="h-9 w-full bg-slate-100 rounded animate-pulse" />
-            <div className="h-9 w-full bg-slate-100 rounded animate-pulse" />
+            <div className="space-y-2 pt-4">
+              <div className="h-9 w-full bg-slate-100 rounded animate-pulse" />
+              <div className="h-9 w-full bg-slate-100 rounded animate-pulse" />
+              <div className="h-9 w-full bg-slate-100 rounded animate-pulse" />
+            </div>
           </div>
-        </div>
-        <div className="flex-1 p-6 space-y-6">
-          <div className="h-10 w-64 bg-slate-200 rounded animate-pulse" />
+        )}
+        <div className={`flex-1 ${isEmbed ? 'pt-0 px-3 pb-4' : 'p-6'} space-y-6`}>
+          {!isEmbed && <div className="h-10 w-64 bg-slate-200 rounded animate-pulse" />}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {[1, 2, 3, 4].map((n) => (
               <div key={n} className="h-24 bg-white border border-slate-200 rounded-lg animate-pulse" />
@@ -1004,7 +1013,13 @@ export default function App() {
 
   if (loadError || !store || !activePeriod) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div
+        className={
+          isEmbed
+            ? 'bg-white flex items-center justify-center pt-0 px-4 pb-6'
+            : 'min-h-screen bg-slate-50 flex items-center justify-center p-6'
+        }
+      >
         <div className="bg-white border border-slate-200 rounded-lg p-6 max-w-md w-full space-y-4 text-center">
           <h1 className="font-display text-base font-semibold text-slate-900">
             Gagal Memuat Data Aplikasi
@@ -1025,7 +1040,13 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex text-slate-900">
+    <div
+      className={
+        isEmbed
+          ? 'bg-white flex flex-col lg:flex-row text-slate-900'
+          : 'min-h-screen bg-slate-50 flex text-slate-900'
+      }
+    >
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -1037,35 +1058,45 @@ export default function App() {
         pendingUsersCount={pendingUsersCount}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        isEmbed={isEmbed}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
-        <TopBar
-          activeTab={activeTab}
-          satkerName={store.satker.namaSatker}
-          periodLabel={activePeriod.label}
-          driveConnected={Boolean(driveToken)}
-          activeUserEmail={activeUserEmail}
-          activeRoleLabel={activeRoleLabel}
-          canUploadAny={canUploadAny}
-          authBusy={authBusy}
-          onGoogleSignIn={() => void handleGoogleSignIn()}
-          onOpenUsersTab={() => setActiveTab('users')}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onOpenUploadModal={() =>
-            openUploadFor(
-              permittedUnitIds[0] ?? activePeriod.units[0]?.id ?? 'bp-pusat',
-              'LPJ',
-            )
-          }
-        />
+        {!isEmbed && (
+          <TopBar
+            activeTab={activeTab}
+            satkerName={store.satker.namaSatker}
+            periodLabel={activePeriod.label}
+            driveConnected={Boolean(driveToken)}
+            activeUserEmail={activeUserEmail}
+            activeRoleLabel={activeRoleLabel}
+            canUploadAny={canUploadAny}
+            authBusy={authBusy}
+            onGoogleSignIn={() => void handleGoogleSignIn()}
+            onOpenUsersTab={() => setActiveTab('users')}
+            onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onOpenUploadModal={() =>
+              openUploadFor(
+                permittedUnitIds[0] ?? activePeriod.units[0]?.id ?? 'bp-pusat',
+                'LPJ',
+              )
+            }
+          />
+        )}
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-5">
+        <main
+          className={
+            isEmbed
+              ? 'flex-1 pt-0 px-3 pb-3 lg:pt-0 lg:px-5 lg:pb-4 w-full space-y-4 bg-white'
+              : 'flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-5'
+          }
+        >
           {/* Google Drive Database Connection Bar */}
-          <section
-            aria-label="Status Database Google Drive"
-            className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
-          >
+          {!isEmbed && (
+            <section
+              aria-label="Status Database Google Drive"
+              className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
+            >
             <div className="flex items-start sm:items-center gap-3 min-w-0">
               <div className="p-2 bg-blue-50 text-blue-700 rounded-md shrink-0">
                 <FolderOpen className="w-4 h-4" aria-hidden="true" />
@@ -1158,6 +1189,7 @@ export default function App() {
               )}
             </div>
           </section>
+          )}
 
           {activeTab === 'overview' && !canUploadAny && (
             <section
