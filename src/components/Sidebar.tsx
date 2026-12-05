@@ -65,7 +65,7 @@ export function Sidebar({
     { id: 'overview', label: 'Ringkasan Unit', icon: LayoutDashboard },
     { id: 'matrix', label: 'Matriks Kelengkapan', icon: CheckSquare },
     { id: 'consolidation', label: 'Laporan Konsolidasi', icon: FileText },
-    { id: 'users', label: 'Pengguna & Peran', icon: ShieldCheck },
+    { id: 'users', label: 'Petugas BP & BPP', icon: ShieldCheck },
     { id: 'settings', label: 'Pengaturan Satker', icon: Building2 },
   ];
 

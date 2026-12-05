@@ -119,3 +119,22 @@ export function formatAssignedUnitLabel(
   const found = units.find((u) => u.id === assignedUnitId);
   return found ? `${found.kode} — ${found.namaUnit}` : assignedUnitId;
 }
+
+export function normalizeParentRoleLabel(role: unknown): string | null {
+  if (typeof role !== 'string') return null;
+  const trimmed = role.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function isParentAdminRole(role: unknown): boolean {
+  const normalized = normalizeParentRoleLabel(role)?.toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized === 'master admin' ||
+    normalized === 'master_admin' ||
+    normalized === 'masteradmin' ||
+    normalized === 'admin' ||
+    normalized === 'super admin' ||
+    normalized === 'superadmin'
+  );
+}

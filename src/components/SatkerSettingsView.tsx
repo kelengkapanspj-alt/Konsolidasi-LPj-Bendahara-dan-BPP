@@ -17,6 +17,7 @@ interface SatkerSettingsViewProps {
   period: MonthlyPeriod;
   driveDatabase?: DriveDatabaseMeta;
   driveConnected: boolean;
+  isAdmin: boolean;
   onSaveSatker: (satker: SatkerConfig) => Promise<void>;
   onUpdateUnitInfo: (
     unitId: string,
@@ -34,6 +35,7 @@ export function SatkerSettingsView({
   period,
   driveDatabase,
   driveConnected,
+  isAdmin,
   onSaveSatker,
   onUpdateUnitInfo,
   onResetDemoData,
@@ -237,19 +239,21 @@ export function SatkerSettingsView({
               className="w-full h-9 px-3 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
-          <div className="md:col-span-2">
-            <label htmlFor="satker-drive-folder" className="block text-xs font-medium text-slate-700 mb-1">
-              Tautan / ID Folder Google Drive Database LPJ
-            </label>
-            <input
-              id="satker-drive-folder"
-              type="text"
-              value={form.driveFolderId ?? DEFAULT_DRIVE_FOLDER_ID}
-              onChange={(e) => setForm({ ...form, driveFolderId: e.target.value })}
-              placeholder="https://drive.google.com/drive/folders/1JGvf0kL2mA2g1mSfF-Zfq-Qsrq7y5Ht0"
-              className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
+          {isAdmin && (
+            <div className="md:col-span-2">
+              <label htmlFor="satker-drive-folder" className="block text-xs font-medium text-slate-700 mb-1">
+                Tautan / ID Folder Google Drive Database LPJ
+              </label>
+              <input
+                id="satker-drive-folder"
+                type="text"
+                value={form.driveFolderId ?? DEFAULT_DRIVE_FOLDER_ID}
+                onChange={(e) => setForm({ ...form, driveFolderId: e.target.value })}
+                placeholder="https://drive.google.com/drive/folders/1JGvf0kL2mA2g1mSfF-Zfq-Qsrq7y5Ht0"
+                className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex justify-end">
@@ -264,88 +268,93 @@ export function SatkerSettingsView({
         </div>
       </form>
 
-      {/* Google Drive, Google Sheets & LocalStorage Sync */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <h3 className="font-display text-sm font-semibold text-slate-900">
-              Penyimpanan Lokal, Google Drive &amp; Google Sheets
-            </h3>
-            <p className="text-xs text-slate-600">
-              Data tersimpan otomatis di browser (<span className="font-mono">localStorage</span> &amp; IndexedDB) sehingga berjalan penuh tanpa server backend, dan dapat disinkronkan ke <span className="font-mono">{driveDatabase?.databaseFileName ?? 'lpj-database.json'}</span> maupun Google Sheets di folder Drive:
-            </p>
-            <a
-              href={buildGoogleDriveFolderUrl(satker.driveFolderId || DEFAULT_DRIVE_FOLDER_ID)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs font-mono text-blue-700 hover:underline break-all"
-            >
-              <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>{buildGoogleDriveFolderUrl(satker.driveFolderId || DEFAULT_DRIVE_FOLDER_ID)}</span>
-            </a>
-            {driveDatabase?.spreadsheetUrl && (
-              <div>
-                <a
-                  href={driveDatabase.spreadsheetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-700 hover:underline break-all"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Google Sheets: {driveDatabase.spreadsheetName ?? 'LPJ_Database_Konsolidasi'}</span>
-                </a>
-              </div>
-            )}
-            {driveDatabase?.lastSyncedAt && (
-              <p className="text-[11px] text-slate-500">
-                Terakhir disinkronkan: {new Date(driveDatabase.lastSyncedAt).toLocaleString('id-ID')}
+      {/* Google Drive, Google Sheets & LocalStorage Sync (Admin / Master Admin Only) */}
+      {isAdmin && (
+        <section
+          aria-label="Pengaturan Tautan Google Drive dan Google Sheets"
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-3"
+        >
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Penyimpanan Lokal, Google Drive &amp; Google Sheets
+              </h3>
+              <p className="text-xs text-slate-600">
+                Data tersimpan otomatis di browser (<span className="font-mono">localStorage</span> &amp; IndexedDB) sehingga berjalan penuh tanpa server backend, dan dapat disinkronkan ke <span className="font-mono">{driveDatabase?.databaseFileName ?? 'lpj-database.json'}</span> maupun Google Sheets di folder Drive:
               </p>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {driveConnected ? (
-              <>
+              <a
+                href={buildGoogleDriveFolderUrl(satker.driveFolderId || DEFAULT_DRIVE_FOLDER_ID)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-mono text-blue-700 hover:underline break-all"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{buildGoogleDriveFolderUrl(satker.driveFolderId || DEFAULT_DRIVE_FOLDER_ID)}</span>
+              </a>
+              {driveDatabase?.spreadsheetUrl && (
+                <div>
+                  <a
+                    href={driveDatabase.spreadsheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-700 hover:underline break-all"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Google Sheets: {driveDatabase.spreadsheetName ?? 'LPJ_Database_Konsolidasi'}</span>
+                  </a>
+                </div>
+              )}
+              {driveDatabase?.lastSyncedAt && (
+                <p className="text-[11px] text-slate-500">
+                  Terakhir disinkronkan: {new Date(driveDatabase.lastSyncedAt).toLocaleString('id-ID')}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {driveConnected ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void onLoadFromDrive()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <CloudDownload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Muat dari Drive</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={onSaveToDrive}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Simpan ke Drive</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={onSyncToGoogleSheets}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Sinkronkan Google Sheets</span>
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
-                  disabled={saving}
-                  onClick={() => void onLoadFromDrive()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
-                >
-                  <CloudDownload className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Muat dari Drive</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={onSaveToDrive}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 whitespace-nowrap"
+                  onClick={onGoogleSignIn}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
                 >
                   <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Simpan ke Drive</span>
+                  <span>Hubungkan Google Drive &amp; Sheets</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={onSyncToGoogleSheets}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md disabled:opacity-50 whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Sinkronkan Google Sheets</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={onGoogleSignIn}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
-              >
-                <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Hubungkan Google Drive &amp; Sheets</span>
-              </button>
-            )}
+              )}
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Directory of Bendahara Pengeluaran + 10 BPP */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">

@@ -8,6 +8,7 @@ import {
   canUserVerifyUnit,
   findUserByEmail,
   isApprovedAdmin,
+  isParentAdminRole,
 } from './accessControl';
 import {
   approveUserInStore,
@@ -93,4 +94,14 @@ test('prevents deleting or demoting the last approved Admin and normalizes legac
 
   const upgraded = normalizeStoreState({ satker: state.satker, periods: state.periods });
   assert.ok(findUserByEmail(upgraded.users, DEFAULT_ADMIN_EMAIL));
+});
+
+test('isParentAdminRole activates only for Master Admin and Admin roles', () => {
+  assert.equal(isParentAdminRole('Master Admin'), true);
+  assert.equal(isParentAdminRole('Admin'), true);
+  assert.equal(isParentAdminRole('  master admin  '), true);
+  assert.equal(isParentAdminRole('Pegawai'), false);
+  assert.equal(isParentAdminRole('Viewer'), false);
+  assert.equal(isParentAdminRole(''), false);
+  assert.equal(isParentAdminRole(null), false);
 });

@@ -1,13 +1,7 @@
 import {
   AlertCircle,
   CheckCircle2,
-  CloudDownload,
-  CloudUpload,
-  ExternalLink,
-  FileSpreadsheet,
-  FolderOpen,
   Lock,
-  LogOut,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -19,7 +13,6 @@ import {
   DriveConfirmDialog,
   type DriveConfirmRequest,
 } from './components/DriveConfirmDialog';
-import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { SatkerSettingsView } from './components/SatkerSettingsView';
 import { type NavTab, Sidebar } from './components/Sidebar';
@@ -46,6 +39,7 @@ import {
   getPermittedUnitsForUser,
   getRoleLabel,
   isApprovedAdmin,
+  isParentAdminRole,
   normalizeEmail,
 } from './utils/accessControl';
 import { downloadExcelTemplate } from './utils/exportReports';
@@ -89,10 +83,15 @@ import {
 } from './utils/localStore';
 import {
   buildGoogleDriveFileViewUrl,
-  buildGoogleDriveFolderUrl,
   extractGoogleDriveFileId,
 } from './utils/lpjLogic';
-import { applyEmbedDocumentClass, isEmbedMode } from './utils/embedMode';
+import {
+  applyEmbedDocumentClass,
+  getBufferedAuthSyncRole,
+  isEmbedMode,
+  parseAuthSyncMessage,
+  resolvePeriodSelectionFromQuery,
+} from './utils/embedMode';
 
 interface PendingConfirmState {
   request: DriveConfirmRequest;
@@ -124,6 +123,10 @@ export default function App() {
   const [driveNotice, setDriveNotice] = useState<string | null>(null);
   const [driveError, setDriveError] = useState<string | null>(null);
 
+  const [syncedParentRole, setSyncedParentRole] = useState<string | null>(() =>
+    getBufferedAuthSyncRole(),
+  );
+
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
@@ -139,19 +142,34 @@ export default function App() {
     store?.driveDatabase?.folderId ||
     store?.satker.driveFolderId ||
     DEFAULT_DRIVE_FOLDER_ID;
-  const activeFolderUrl = buildGoogleDriveFolderUrl(activeFolderId);
 
   const fetchState = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const data = loadLocalStore();
+      let data = loadLocalStore();
+      const querySelection = resolvePeriodSelectionFromQuery(data.periods);
+      if (querySelection?.missingMonth) {
+        data = saveLocalStore(
+          createPeriodInStore(
+            data,
+            querySelection.missingMonth.bulan,
+            querySelection.missingMonth.tahun,
+          ),
+        );
+      }
       setStore(data);
-      setSelectedPeriodId((prev) =>
-        prev && data.periods.some((p) => p.id === prev)
+      setSelectedPeriodId((prev) => {
+        if (
+          querySelection &&
+          data.periods.some((p) => p.id === querySelection.periodId)
+        ) {
+          return querySelection.periodId;
+        }
+        return prev && data.periods.some((p) => p.id === prev)
           ? prev
-          : data.periods[0]?.id ?? '',
-      );
+          : data.periods[0]?.id ?? '';
+      });
     } catch (err) {
       setLoadError(
         err instanceof Error
@@ -166,6 +184,16 @@ export default function App() {
   useEffect(() => {
     void fetchState();
   }, [fetchState]);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      const parsed = parseAuthSyncMessage(event.data);
+      if (!parsed) return;
+      setSyncedParentRole(parsed.role || null);
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, []);
 
   useEffect(() => {
     const unsubscribe = initAuth(
@@ -427,19 +455,21 @@ export default function App() {
     [store?.users, activeUserEmail],
   );
 
-  const isAdmin = isApprovedAdmin(activeUser);
-  const canUploadAny = canUserUploadAny(activeUser);
-  const canVerify = canUserVerifyUnit(activeUser);
+  const parentSyncedAdmin = isParentAdminRole(syncedParentRole);
+  const isAdmin = parentSyncedAdmin || isApprovedAdmin(activeUser);
+  const canUploadAny = parentSyncedAdmin || canUserUploadAny(activeUser);
+  const canVerify = parentSyncedAdmin || canUserVerifyUnit(activeUser);
 
   const canUploadForUnit = useCallback(
-    (unitId: string) => canUserUploadUnit(activeUser, unitId),
-    [activeUser],
+    (unitId: string) => parentSyncedAdmin || canUserUploadUnit(activeUser, unitId),
+    [parentSyncedAdmin, activeUser],
   );
 
   const permittedUnitIds = useMemo(() => {
     if (!activePeriod) return [];
+    if (parentSyncedAdmin) return activePeriod.units.map((u) => u.id);
     return getPermittedUnitsForUser(activeUser, activePeriod.units).map((u) => u.id);
-  }, [activeUser, activePeriod]);
+  }, [parentSyncedAdmin, activeUser, activePeriod]);
 
   const pendingUsersCount = useMemo(() => {
     if (!isAdmin || !store?.users) return 0;
@@ -450,12 +480,14 @@ export default function App() {
     ? activeUser.approvalStatus === 'APPROVED'
       ? getRoleLabel(activeUser.role)
       : 'Menunggu Persetujuan'
-    : activeUserEmail
-      ? 'Belum Terdaftar'
-      : null;
+    : parentSyncedAdmin && syncedParentRole
+      ? syncedParentRole
+      : activeUserEmail
+        ? 'Belum Terdaftar'
+        : null;
 
   function openUploadFor(unitId: string, docType: DocTypeKey = 'LPJ') {
-    if (!canUserUploadUnit(activeUser, unitId)) {
+    if (!canUploadForUnit(unitId)) {
       setDriveError(
         'Akses ditolak: Hanya email Bendahara atau BPP yang telah didaftarkan dan disetujui Admin yang dapat mengunggah atau menautkan LPJ.',
       );
@@ -639,7 +671,7 @@ export default function App() {
     catatan: string;
   }) {
     if (!activePeriod || !store) return;
-    if (!canUserUploadUnit(activeUser, params.unitId)) {
+    if (!canUploadForUnit(params.unitId)) {
       throw new Error(
         'Akses ditolak: Hanya email Bendahara atau BPP yang telah didaftarkan dan disetujui Admin yang dapat mengunggah atau menautkan LPJ.',
       );
@@ -779,7 +811,7 @@ export default function App() {
     verifiedByBP: boolean;
   }) {
     if (!activePeriod || !store) return;
-    if (!canUserUploadUnit(activeUser, params.unitId)) {
+    if (!canUploadForUnit(params.unitId)) {
       throw new Error('Akses ditolak: Email Anda belum disetujui Admin untuk unit ini.');
     }
     if (driveToken) {
@@ -845,7 +877,7 @@ export default function App() {
 
   async function handleDeleteDocument(unitId: string, docId: string) {
     if (!activePeriod || !store) return;
-    if (!canUserUploadUnit(activeUser, unitId)) {
+    if (!canUploadForUnit(unitId)) {
       throw new Error('Akses ditolak: Anda tidak memiliki izin menghapus dokumen unit ini.');
     }
     const unitObj = activePeriod.units.find((u) => u.id === unitId);
@@ -1091,113 +1123,21 @@ export default function App() {
               : 'flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-5'
           }
         >
-          {/* Google Drive Database Connection Bar */}
-          {!isEmbed && (
-            <section
-              aria-label="Status Database Google Drive"
-              className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
-            >
-            <div className="flex items-start sm:items-center gap-3 min-w-0">
-              <div className="p-2 bg-blue-50 text-blue-700 rounded-md shrink-0">
-                <FolderOpen className="w-4 h-4" aria-hidden="true" />
-              </div>
-              <div className="min-w-0 text-xs">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span className="font-semibold text-slate-900">
-                    Database Folder Google Drive:
-                  </span>
-                  <a
-                    href={activeFolderUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-mono text-blue-700 hover:underline break-all"
-                  >
-                    <span>{activeFolderUrl}</span>
-                    <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  </a>
-                </div>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  {driveToken
-                    ? `Terhubung sebagai ${driveUserEmail ?? 'Pengguna Google'} · Tersimpan di localStorage & Google Drive (lpj-database.json${
-                        store.driveDatabase?.lastSyncedAt
-                          ? ` · ${new Date(store.driveDatabase.lastSyncedAt).toLocaleString('id-ID')}`
-                          : ''
-                      })`
-                    : 'Penyimpanan lokal browser (localStorage) aktif · Masuk dengan Google untuk sinkronisasi ke lpj-database.json & Google Sheets di folder Drive ini.'}
-                </p>
-                {store.driveDatabase?.spreadsheetUrl && (
-                  <a
-                    href={store.driveDatabase.spreadsheetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-700 hover:underline mt-0.5"
-                  >
-                    <FileSpreadsheet className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    <span>Buka Google Sheets: {store.driveDatabase.spreadsheetName ?? 'LPJ_Database_Konsolidasi'}</span>
-                  </a>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {driveToken ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={syncBusy}
-                    onClick={() => void syncFromDrive()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <CloudDownload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{syncBusy ? 'Memuat...' : 'Muat dari Drive'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={syncBusy}
-                    onClick={() => void handleExplicitSaveToDrive()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <CloudUpload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Simpan ke Drive</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={syncBusy}
-                    onClick={() => void handleSyncToGoogleSheets()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Google Sheets</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleGoogleLogout()}
-                    aria-label="Putuskan koneksi Google Drive"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md whitespace-nowrap"
-                  >
-                    <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Keluar</span>
-                  </button>
-                </>
-              ) : (
-                <div className="sm:hidden">
-                  <GoogleSignInButton
-                    onClick={() => void handleGoogleSignIn()}
-                    disabled={authBusy}
-                  />
-                </div>
-              )}
-            </div>
-          </section>
-          )}
-
-          {activeTab === 'overview' && !canUploadAny && (
+          {activeTab === 'overview' && (!canUploadAny || isAdmin) && (
             <section
               aria-label="Status Hak Akses Unggah LPJ"
-              className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-amber-900"
+              className={`border rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs ${
+                isAdmin && parentSyncedAdmin
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
             >
               <div className="flex items-start sm:items-center gap-2.5">
-                <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+                {isAdmin && parentSyncedAdmin ? (
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+                )}
                 <div>
                   <span className="font-semibold">
                     {isAdmin
@@ -1206,20 +1146,26 @@ export default function App() {
                         ? 'Menunggu Persetujuan Admin:'
                         : 'Akses Unggah LPJ Terkunci:'}
                   </span>{' '}
-                  {isAdmin
-                    ? 'Sebagai Admin, Anda dapat mendaftarkan & menyetujui email Bendahara atau BPP di menu Pengguna & Peran. Hanya email Bendahara/BPP yang disetujui Admin yang dapat mengunggah LPJ.'
-                    : activeUser?.approvalStatus === 'PENDING'
-                      ? `Email ${activeUserEmail} menunggu persetujuan Admin sebelum dapat mengunggah atau menautkan LPJ.`
-                      : 'Masuk dengan email Bendahara atau BPP yang telah didaftarkan dan disetujui Admin untuk mengunggah/menautkan dokumen LPJ.'}
+                  {isAdmin && parentSyncedAdmin
+                    ? `Disinkronkan dari SI-PANTAU (${syncedParentRole}). Tombol aksi unggah, kelola, dan verifikasi unit kerja terbuka, serta pengaturan Google Drive tersedia di Pengaturan Satker.`
+                    : isAdmin
+                      ? 'Sebagai Admin, Anda dapat mendaftarkan & menyetujui email Bendahara atau BPP di menu Petugas BP & BPP. Hanya email Bendahara/BPP yang disetujui Admin yang dapat mengunggah LPJ.'
+                      : activeUser?.approvalStatus === 'PENDING'
+                        ? `Email ${activeUserEmail} menunggu persetujuan Admin sebelum dapat mengunggah atau menautkan LPJ.`
+                        : 'Masuk dengan email Bendahara atau BPP yang telah didaftarkan dan disetujui Admin untuk mengunggah/menautkan dokumen LPJ.'}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveTab('users')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap shrink-0"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border rounded-md whitespace-nowrap shrink-0 ${
+                  isAdmin && parentSyncedAdmin
+                    ? 'text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                    : 'text-amber-900 border-amber-300 hover:bg-amber-100'
+                }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Pengguna &amp; Peran</span>
+                <span>Petugas BP &amp; BPP</span>
               </button>
             </section>
           )}
@@ -1302,6 +1248,9 @@ export default function App() {
               activeUser={activeUser}
               authMode={authMode}
               authBusy={authBusy}
+              isAdminOverride={isAdmin}
+              canUploadOverride={canUploadAny}
+              parentSyncedRoleLabel={syncedParentRole}
               onGoogleSignIn={() => void handleGoogleSignIn()}
               onLocalSignIn={handleLocalSignIn}
               onSignOutSession={handleSignOutSession}
@@ -1320,6 +1269,7 @@ export default function App() {
               period={activePeriod}
               driveDatabase={store.driveDatabase}
               driveConnected={Boolean(driveToken)}
+              isAdmin={isAdmin}
               onSaveSatker={handleSaveSatker}
               onUpdateUnitInfo={handleUpdateUnitInfo}
               onResetDemoData={handleResetDemoData}

@@ -39,7 +39,7 @@ export function CompletenessMatrix({
             onClick={onOpenUsersTab}
             className="px-3 py-1.5 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap shrink-0"
           >
-            Buka Pengguna &amp; Peran
+            Buka Petugas BP &amp; BPP
           </button>
         </div>
       )}

@@ -38,6 +38,9 @@ interface UsersAndRolesViewProps {
   activeUser: RegisteredUser | null;
   authMode: 'google' | 'local' | 'none';
   authBusy: boolean;
+  isAdminOverride?: boolean;
+  canUploadOverride?: boolean;
+  parentSyncedRoleLabel?: string | null;
   onGoogleSignIn: () => void;
   onLocalSignIn: (email: string, adminCode?: string) => Promise<void>;
   onSignOutSession: () => Promise<void>;
@@ -70,6 +73,9 @@ export function UsersAndRolesView({
   activeUser,
   authMode,
   authBusy,
+  isAdminOverride = false,
+  canUploadOverride = false,
+  parentSyncedRoleLabel = null,
   onGoogleSignIn,
   onLocalSignIn,
   onSignOutSession,
@@ -80,8 +86,8 @@ export function UsersAndRolesView({
   onDeleteUser,
   onUpdateAdminAccessCode,
 }: UsersAndRolesViewProps) {
-  const isAdmin = isApprovedAdmin(activeUser);
-  const canUpload = canUserUploadAny(activeUser);
+  const isAdmin = Boolean(isAdminOverride) || isApprovedAdmin(activeUser);
+  const canUpload = Boolean(canUploadOverride) || canUserUploadAny(activeUser);
 
   // Local sign-in state
   const [loginEmail, setLoginEmail] = useState('');
@@ -325,28 +331,36 @@ export function UsersAndRolesView({
         {/* Active User Details Summary */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-4 border-t border-slate-200 text-xs">
           <div>
-            <p className="text-[11px] font-medium text-slate-500">Email Aktif</p>
+            <p className="text-[11px] font-medium text-slate-500">Email / Sesi Aktif</p>
             <p className="mt-1 font-mono text-slate-900 font-medium break-all">
-              {activeEmail ?? 'Belum Masuk'}
+              {activeEmail ?? (isAdminOverride && parentSyncedRoleLabel ? 'Sinkronisasi SI-PANTAU' : 'Belum Masuk')}
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5">
               {authMode === 'google'
                 ? 'Terverifikasi Google Sign-In'
                 : authMode === 'local'
                   ? 'Sesi Email Lokal'
-                  : 'Mode Lihat Saja'}
+                  : isAdminOverride && parentSyncedRoleLabel
+                    ? `Mode Admin Aktif (${parentSyncedRoleLabel})`
+                    : 'Mode Lihat Saja'}
             </p>
           </div>
 
           <div>
             <p className="text-[11px] font-medium text-slate-500">Nama &amp; Peran</p>
             <p className="mt-1 font-medium text-slate-900">
-              {activeUser ? activeUser.nama : 'Belum Terdaftar'}
+              {activeUser
+                ? activeUser.nama
+                : isAdminOverride && parentSyncedRoleLabel
+                  ? parentSyncedRoleLabel
+                  : 'Belum Terdaftar'}
             </p>
             <p className="text-[11px] text-slate-600 mt-0.5">
               {activeUser
                 ? `${getRoleLabel(activeUser.role)} · ${formatAssignedUnitLabel(activeUser.assignedUnitId, units)}`
-                : 'Ajukan pendaftaran atau hubungi Admin'}
+                : isAdminOverride
+                  ? 'Admin · Semua Unit (BP + 10 BPP)'
+                  : 'Ajukan pendaftaran atau hubungi Admin'}
             </p>
           </div>
 
@@ -354,7 +368,14 @@ export function UsersAndRolesView({
             <p className="text-[11px] font-medium text-slate-500">Status Persetujuan</p>
             <div className="mt-1 flex items-center gap-1.5 font-medium">
               {!activeUser ? (
-                <span className="text-slate-600">Belum Terdaftar</span>
+                isAdminOverride ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-700">
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Mode Admin Aktif</span>
+                  </span>
+                ) : (
+                  <span className="text-slate-600">Belum Terdaftar</span>
+                )
               ) : activeUser.approvalStatus === 'APPROVED' ? (
                 <span className="inline-flex items-center gap-1 text-emerald-700">
                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />

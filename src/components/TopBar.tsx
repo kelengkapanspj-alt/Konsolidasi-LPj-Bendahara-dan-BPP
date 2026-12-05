@@ -21,7 +21,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   overview: 'Ringkasan Unit & Kelengkapan LPJ',
   matrix: 'Matriks Kelengkapan Dokumen',
   consolidation: 'Laporan Konsolidasi Bulanan',
-  users: 'Pengguna & Peran Akses',
+  users: 'Petugas BP & BPP',
   settings: 'Pengaturan Satker & Penandatangan',
 };
 
